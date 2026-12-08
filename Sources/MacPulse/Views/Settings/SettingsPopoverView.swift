@@ -7,7 +7,7 @@ struct SettingsPopoverView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Visible en la barra de menú")
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
             VStack(spacing: 6) {
@@ -19,10 +19,10 @@ struct SettingsPopoverView: View {
             }
             .toggleStyle(.switch)
             .controlSize(.mini)
-            .font(.system(size: 12))
+            .font(.callout)
 
             Text("Con el popover y la ventana cerrados, MacPulse solo muestrea las métricas activas arriba para ahorrar batería.")
-                .font(.system(size: 10.5))
+                .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }

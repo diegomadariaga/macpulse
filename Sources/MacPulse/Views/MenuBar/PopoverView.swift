@@ -28,6 +28,7 @@ final class PopoverUIState {
 }
 
 struct PopoverView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var appState: AppState
     let onOpenDetail: (DetailTab) -> Void
     let onQuit: () -> Void
@@ -40,13 +41,18 @@ struct PopoverView: View {
                 Image(systemName: "waveform.path.ecg")
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.tint)
+                    .accessibilityHidden(true)
                 Text("MacPulse")
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    if reduceMotion {
                         uiState.showSettings.toggle()
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            uiState.showSettings.toggle()
+                        }
                     }
                 } label: {
                     Image(systemName: "slider.horizontal.3")
@@ -55,6 +61,7 @@ struct PopoverView: View {
                 }
                 .buttonStyle(.borderless)
                 .help("Configurar barra de menú")
+                .accessibilityLabel("Configurar barra de menú")
 
                 Button {
                     onOpenDetail(.overview)

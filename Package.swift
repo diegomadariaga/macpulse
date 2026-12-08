@@ -30,6 +30,9 @@ let package = Package(
             name: "MacPulse",
             dependencies: ["MacPulseCore"],
             path: "Sources/MacPulse",
+            resources: [
+                .copy("Resources/PrivacyInfo.xcprivacy")
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("SwiftUI")
