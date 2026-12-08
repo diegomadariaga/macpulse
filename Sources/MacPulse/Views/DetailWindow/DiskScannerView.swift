@@ -14,21 +14,7 @@ struct DiskScannerView: View {
     @Bindable var appState: AppState
     @Bindable var uiState: DiskScannerUIState
 
-    private var currentNode: DiskNode? {
-        guard let root = appState.scanResult?.root else { return nil }
-        var cursor = root
-        for nextURL in uiState.pathStack {
-            if let match = cursor.children.first(where: { $0.url == nextURL }) {
-                cursor = match
-            } else {
-                break
-            }
-        }
-        return cursor
-    }
-
-    private var breadcrumbNodes: [DiskNode] {
-        guard let root = appState.scanResult?.root else { return [] }
+    private func resolveBreadcrumbs(from root: DiskNode) -> [DiskNode] {
         var crumbs: [DiskNode] = [root]
         var cursor = root
         for nextURL in uiState.pathStack {
@@ -102,11 +88,13 @@ struct DiskScannerView: View {
                 Text("Error al escanear: \(err)")
                     .font(.caption)
                     .foregroundStyle(.red)
-            } else if let result = appState.scanResult, let node = currentNode {
+            } else if let result = appState.scanResult {
+                let crumbs = resolveBreadcrumbs(from: result.root)
+                let node = crumbs.last ?? result.root
                 // Breadcrumbs
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
-                        ForEach(Array(breadcrumbNodes.enumerated()), id: \.element.id) { idx, crumb in
+                        ForEach(Array(crumbs.enumerated()), id: \.element.id) { idx, crumb in
                             if idx > 0 {
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 9, weight: .semibold))
@@ -120,8 +108,8 @@ struct DiskScannerView: View {
                                 }
                             } label: {
                                 Text(crumb.name)
-                                    .font(.system(size: 11.5, weight: idx == breadcrumbNodes.count - 1 ? .semibold : .regular))
-                                    .foregroundStyle(idx == breadcrumbNodes.count - 1 ? .primary : .secondary)
+                                    .font(.system(size: 11.5, weight: idx == crumbs.count - 1 ? .semibold : .regular))
+                                    .foregroundStyle(idx == crumbs.count - 1 ? .primary : .secondary)
                             }
                             .buttonStyle(.plain)
                         }
@@ -171,13 +159,12 @@ struct DiskScannerView: View {
                                             .monospacedDigit()
                                     }
 
-                                    GeometryReader { geo in
-                                        ZStack(alignment: .leading) {
-                                            Capsule().fill(Color.primary.opacity(0.07))
-                                            Capsule()
-                                                .fill(child.isDirectory ? Color.orange.opacity(0.75) : Color.secondary.opacity(0.5))
-                                                .frame(width: max(3, geo.size.width * CGFloat(share)))
-                                        }
+                                    Canvas { context, size in
+                                        let bg = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
+                                        context.fill(bg, with: .color(Color.primary.opacity(0.07)))
+                                        let fillWidth = max(3, size.width * CGFloat(share))
+                                        let fg = Path(roundedRect: CGRect(x: 0, y: 0, width: fillWidth, height: size.height), cornerRadius: size.height / 2)
+                                        context.fill(fg, with: .color(child.isDirectory ? Color.orange.opacity(0.75) : Color.secondary.opacity(0.5)))
                                     }
                                     .frame(height: 4)
                                 }

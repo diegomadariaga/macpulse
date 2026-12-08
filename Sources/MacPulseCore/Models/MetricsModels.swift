@@ -3,6 +3,7 @@ import Foundation
 public struct RingBuffer<Element: Sendable>: Sendable {
     public let capacity: Int
     private var storage: [Element] = []
+    private var head: Int = 0
 
     public init(capacity: Int = 60) {
         self.capacity = max(1, capacity)
@@ -10,18 +11,39 @@ public struct RingBuffer<Element: Sendable>: Sendable {
     }
 
     public mutating func append(_ element: Element) {
-        if storage.count >= capacity {
-            storage.removeFirst(storage.count - capacity + 1)
+        if storage.count < capacity {
+            storage.append(element)
+        } else {
+            storage[head] = element
+            head += 1
+            if head == capacity {
+                head = 0
+            }
         }
-        storage.append(element)
+    }
+
+    public var count: Int {
+        storage.count
     }
 
     public var elements: [Element] {
-        storage
+        guard head != 0, storage.count == capacity else {
+            return storage
+        }
+        var result: [Element] = []
+        result.reserveCapacity(capacity)
+        result.append(contentsOf: storage[head..<capacity])
+        result.append(contentsOf: storage[0..<head])
+        return result
     }
 
     public var latest: Element? {
-        storage.last
+        guard !storage.isEmpty else { return nil }
+        if storage.count < capacity {
+            return storage.last
+        }
+        let lastIndex = head == 0 ? (capacity - 1) : (head - 1)
+        return storage[lastIndex]
     }
 
     public var isEmpty: Bool {
@@ -30,6 +52,7 @@ public struct RingBuffer<Element: Sendable>: Sendable {
 
     public mutating func removeAll() {
         storage.removeAll(keepingCapacity: true)
+        head = 0
     }
 }
 

@@ -2,9 +2,19 @@ import Foundation
 import IOKit
 
 public final class GPUMonitor: @unchecked Sendable {
+    private nonisolated(unsafe) static let perfStatsKey = "PerformanceStatistics" as CFString
+    private nonisolated(unsafe) static let modelKey = "model" as CFString
+    private nonisolated(unsafe) static let ioClassKey = "IOClass" as CFString
+
+    private let lock = NSLock()
+    private var cachedModelNames: [UInt64: String] = [:]
+
     public init() {}
 
     public func sample() -> GPUMetrics {
+        lock.lock()
+        defer { lock.unlock() }
+
         var iterator: io_iterator_t = 0
         guard let matching = IOServiceMatching("IOAccelerator") else {
             return .empty
@@ -22,20 +32,13 @@ public final class GPUMonitor: @unchecked Sendable {
             if service == 0 { break }
             defer { IOObjectRelease(service) }
 
-            var unmanagedProps: Unmanaged<CFMutableDictionary>?
-            let propResult = IORegistryEntryCreateCFProperties(service, &unmanagedProps, kCFAllocatorDefault, 0)
-            guard propResult == KERN_SUCCESS,
-                  let dict = unmanagedProps?.takeRetainedValue() as? [String: Any] else {
+            // Solicitar únicamente PerformanceStatistics en vez de serializar todo el diccionario IOKit
+            guard let perfRef = IORegistryEntryCreateCFProperty(service, Self.perfStatsKey, kCFAllocatorDefault, 0),
+                  let perfStats = perfRef.takeRetainedValue() as? NSDictionary else {
                 continue
             }
 
-            guard let perfStats = dict["PerformanceStatistics"] as? [String: Any] else {
-                continue
-            }
-
-            let modelName = (dict["model"] as? String)
-                ?? (dict["IOClass"] as? String)
-                ?? "Apple GPU"
+            let modelName = resolveModelName(for: service)
 
             let deviceUtil = doubleValue(perfStats["Device Utilization %"])
                 ?? doubleValue(perfStats["GPU Activity(%)"])
@@ -71,6 +74,30 @@ public final class GPUMonitor: @unchecked Sendable {
         }
 
         return bestMetrics ?? .empty
+    }
+
+    private func resolveModelName(for service: io_service_t) -> String {
+        var entryID: UInt64 = 0
+        if IORegistryEntryGetRegistryEntryID(service, &entryID) == KERN_SUCCESS,
+           let cached = cachedModelNames[entryID] {
+            return cached
+        }
+
+        let name: String
+        if let ref = IORegistryEntryCreateCFProperty(service, Self.modelKey, kCFAllocatorDefault, 0),
+           let str = ref.takeRetainedValue() as? String, !str.isEmpty {
+            name = str
+        } else if let ref = IORegistryEntryCreateCFProperty(service, Self.ioClassKey, kCFAllocatorDefault, 0),
+                  let str = ref.takeRetainedValue() as? String, !str.isEmpty {
+            name = str
+        } else {
+            name = "Apple GPU"
+        }
+
+        if entryID != 0 {
+            cachedModelNames[entryID] = name
+        }
+        return name
     }
 
     private func doubleValue(_ raw: Any?) -> Double? {

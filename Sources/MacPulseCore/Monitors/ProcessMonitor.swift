@@ -2,8 +2,16 @@ import Foundation
 import Darwin
 
 public final class ProcessMonitor: @unchecked Sendable {
+    private struct RawProcessEntry {
+        let pid: Int32
+        let cpuPercent: Double
+        let memoryBytes: UInt64
+    }
+
     private let lock = NSLock()
     private var previousCPUTimeNs: [Int32: UInt64] = [:]
+    private var cachedNames: [Int32: String] = [:]
+    private var pidBuffer: [Int32] = []
     private var lastSampleTime: CFAbsoluteTime?
     private let timebaseNumer: UInt64
     private let timebaseDenom: UInt64
@@ -19,6 +27,7 @@ public final class ProcessMonitor: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
+        let limit = max(1, topCount)
         let now = CFAbsoluteTimeGetCurrent()
         let elapsed = lastSampleTime.map { max(0.1, now - $0) }
         lastSampleTime = now
@@ -29,8 +38,12 @@ public final class ProcessMonitor: @unchecked Sendable {
         }
 
         let pidCapacity = Int(bufferSize) + 64
-        var pids = [Int32](repeating: 0, count: pidCapacity)
-        let bytesReturned = proc_listallpids(&pids, Int32(pidCapacity * MemoryLayout<Int32>.stride))
+        if pidBuffer.count < pidCapacity {
+            pidBuffer = [Int32](repeating: 0, count: pidCapacity)
+        }
+        let bytesReturned = pidBuffer.withUnsafeMutableBufferPointer { buf in
+            proc_listallpids(buf.baseAddress, Int32(buf.count * MemoryLayout<Int32>.stride))
+        }
         guard bytesReturned > 0 else {
             return ([], [])
         }
@@ -39,15 +52,17 @@ public final class ProcessMonitor: @unchecked Sendable {
         var currentCPUTimeNs: [Int32: UInt64] = [:]
         currentCPUTimeNs.reserveCapacity(pidCount)
 
-        var samples: [ProcessSample] = []
-        samples.reserveCapacity(pidCount)
+        var topCPUEntries: [RawProcessEntry] = []
+        topCPUEntries.reserveCapacity(limit + 1)
+        var topMemEntries: [RawProcessEntry] = []
+        topMemEntries.reserveCapacity(limit + 1)
 
         let taskInfoSize = Int32(MemoryLayout<proc_taskinfo>.stride)
-        var nameBuffer = [CChar](repeating: 0, count: 256)
-        var pathBuffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        let elapsedNs = elapsed.map { $0 * 1_000_000_000.0 }
 
+        // Fase 1: solo leer tiempos de CPU y memoria residente; mantener top-K sin resolver nombres ni rutas
         for i in 0..<pidCount {
-            let pid = pids[i]
+            let pid = pidBuffer[i]
             guard pid > 0 else { continue }
 
             var taskInfo = proc_taskinfo()
@@ -59,63 +74,105 @@ public final class ProcessMonitor: @unchecked Sendable {
             currentCPUTimeNs[pid] = totalNs
 
             var cpuPct: Double = 0
-            if let elapsed, let prevNs = previousCPUTimeNs[pid], totalNs >= prevNs {
+            if let elapsedNs, let prevNs = previousCPUTimeNs[pid], totalNs >= prevNs {
                 let deltaNs = Double(totalNs - prevNs)
-                cpuPct = (deltaNs / (elapsed * 1_000_000_000.0)) * 100.0
+                cpuPct = (deltaNs / elapsedNs) * 100.0
             }
 
             let memBytes = taskInfo.pti_resident_size
-
-            // Evitar resolver nombres de procesos completamente inactivos con 0 bytes
             if cpuPct < 0.05 && memBytes < 4 * 1024 * 1024 {
                 continue
             }
 
-            nameBuffer.withUnsafeMutableBufferPointer { buf in
-                buf.initialize(repeating: 0)
-                _ = proc_name(pid, buf.baseAddress, UInt32(buf.count))
-            }
-            var procName = String(decoding: nameBuffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            let entry = RawProcessEntry(pid: pid, cpuPercent: cpuPct, memoryBytes: memBytes)
+            insertTopK(entry, into: &topCPUEntries, limit: limit) { $0.cpuPercent > $1.cpuPercent }
+            insertTopK(entry, into: &topMemEntries, limit: limit) { $0.memoryBytes > $1.memoryBytes }
+        }
 
-            var procPath: String?
-            let pathLen = pathBuffer.withUnsafeMutableBufferPointer { buf -> Int32 in
-                buf.initialize(repeating: 0)
-                return proc_pidpath(pid, buf.baseAddress, UInt32(buf.count))
+        previousCPUTimeNs = currentCPUTimeNs
+
+        // Purgar caché de nombres para PIDs que ya terminaron
+        if !cachedNames.isEmpty {
+            cachedNames = cachedNames.filter { currentCPUTimeNs[$0.key] != nil }
+        }
+
+        // Fase 2: resolver proc_name (y proc_pidpath solo como fallback) únicamente para los <= 2*K ganadores
+        var nameBuffer = [UInt8](repeating: 0, count: 256)
+        var pathBuffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN))
+
+        func resolveName(for pid: Int32) -> String {
+            if let cached = cachedNames[pid] {
+                return cached
             }
-            if pathLen > 0 {
-                let pathStr = String(decoding: pathBuffer.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-                procPath = pathStr
-                if procName.isEmpty {
-                    procName = URL(fileURLWithPath: pathStr).lastPathComponent
+
+            nameBuffer[0] = 0
+            let nameLen = nameBuffer.withUnsafeMutableBytes { rawBuf in
+                proc_name(pid, rawBuf.baseAddress, UInt32(rawBuf.count))
+            }
+            var procName = ""
+            if nameLen > 0 {
+                let end = nameBuffer.firstIndex(of: 0) ?? nameBuffer.endIndex
+                procName = String(decoding: nameBuffer[..<end], as: UTF8.self)
+            }
+
+            if procName.isEmpty {
+                pathBuffer[0] = 0
+                let pathLen = pathBuffer.withUnsafeMutableBytes { rawBuf in
+                    proc_pidpath(pid, rawBuf.baseAddress, UInt32(rawBuf.count))
+                }
+                if pathLen > 0 {
+                    let end = pathBuffer.firstIndex(of: 0) ?? pathBuffer.endIndex
+                    let pathStr = String(decoding: pathBuffer[..<end], as: UTF8.self)
+                    procName = (pathStr as NSString).lastPathComponent
                 }
             }
 
             if procName.isEmpty {
                 procName = "PID \(pid)"
             }
-
-            samples.append(ProcessSample(
-                pid: pid,
-                name: procName,
-                path: procPath,
-                cpuPercent: cpuPct,
-                memoryBytes: memBytes
-            ))
+            cachedNames[pid] = procName
+            return procName
         }
 
-        previousCPUTimeNs = currentCPUTimeNs
+        let topCPU = topCPUEntries.map { entry in
+            ProcessSample(
+                pid: entry.pid,
+                name: resolveName(for: entry.pid),
+                path: nil,
+                cpuPercent: entry.cpuPercent,
+                memoryBytes: entry.memoryBytes
+            )
+        }
 
-        let topCPU = Array(
-            samples
-                .sorted { $0.cpuPercent > $1.cpuPercent }
-                .prefix(topCount)
-        )
-        let topMemory = Array(
-            samples
-                .sorted { $0.memoryBytes > $1.memoryBytes }
-                .prefix(topCount)
-        )
+        let topMemory = topMemEntries.map { entry in
+            ProcessSample(
+                pid: entry.pid,
+                name: resolveName(for: entry.pid),
+                path: nil,
+                cpuPercent: entry.cpuPercent,
+                memoryBytes: entry.memoryBytes
+            )
+        }
 
         return (topCPU, topMemory)
+    }
+
+    private func insertTopK(
+        _ entry: RawProcessEntry,
+        into list: inout [RawProcessEntry],
+        limit: Int,
+        isBetter: (RawProcessEntry, RawProcessEntry) -> Bool
+    ) {
+        if list.count == limit, let last = list.last, !isBetter(entry, last) {
+            return
+        }
+        var idx = list.count
+        while idx > 0 && isBetter(entry, list[idx - 1]) {
+            idx -= 1
+        }
+        list.insert(entry, at: idx)
+        if list.count > limit {
+            list.removeLast()
+        }
     }
 }

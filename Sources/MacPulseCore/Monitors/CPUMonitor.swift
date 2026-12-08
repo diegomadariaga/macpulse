@@ -10,16 +10,23 @@ public final class CPUMonitor: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let hostPort: mach_port_t
     private var previousTicks: [CoreTicks] = []
+    private var scratchTicks: [CoreTicks] = []
     public let performanceCoreCount: Int
     public let efficiencyCoreCount: Int
 
     public init() {
+        self.hostPort = mach_host_self()
         self.performanceCoreCount = Self.sysctlInt("hw.perflevel0.logicalcpu") ?? 0
         self.efficiencyCoreCount = Self.sysctlInt("hw.perflevel1.logicalcpu") ?? 0
     }
 
-    public func sample() -> CPUMetrics {
+    deinit {
+        mach_port_deallocate(mach_task_self_, hostPort)
+    }
+
+    public func sample(includePerCore: Bool = true) -> CPUMetrics {
         lock.lock()
         defer { lock.unlock() }
 
@@ -28,7 +35,7 @@ public final class CPUMonitor: @unchecked Sendable {
         var numCPUInfo: mach_msg_type_number_t = 0
 
         let result = host_processor_info(
-            mach_host_self(),
+            hostPort,
             PROCESSOR_CPU_LOAD_INFO,
             &numCPUs,
             &cpuInfo,
@@ -45,8 +52,10 @@ public final class CPUMonitor: @unchecked Sendable {
         }
 
         let coreCount = Int(numCPUs)
-        var currentTicks: [CoreTicks] = []
-        currentTicks.reserveCapacity(coreCount)
+        scratchTicks.removeAll(keepingCapacity: true)
+        if scratchTicks.capacity < coreCount {
+            scratchTicks.reserveCapacity(coreCount)
+        }
 
         let stride = Int(CPU_STATE_MAX)
         for i in 0..<coreCount {
@@ -55,15 +64,17 @@ public final class CPUMonitor: @unchecked Sendable {
             let system = UInt32(bitPattern: info[base + Int(CPU_STATE_SYSTEM)])
             let idle = UInt32(bitPattern: info[base + Int(CPU_STATE_IDLE)])
             let nice = UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)])
-            currentTicks.append(CoreTicks(user: user, system: system, idle: idle, nice: nice))
+            scratchTicks.append(CoreTicks(user: user, system: system, idle: idle, nice: nice))
         }
 
-        defer { previousTicks = currentTicks }
+        defer { swap(&previousTicks, &scratchTicks) }
 
         guard previousTicks.count == coreCount else {
-            let zeroCores = (0..<coreCount).map { idx in
-                CPUCoreUsage(id: idx, kind: coreKind(for: idx, total: coreCount), usage: 0)
-            }
+            let zeroCores: [CPUCoreUsage] = includePerCore
+                ? (0..<coreCount).map { idx in
+                    CPUCoreUsage(id: idx, kind: coreKind(for: idx, total: coreCount), usage: 0)
+                }
+                : []
             return CPUMetrics(
                 totalUsage: 0,
                 userUsage: 0,
@@ -79,10 +90,12 @@ public final class CPUMonitor: @unchecked Sendable {
         var totalSystemDelta: Double = 0
         var totalIdleDelta: Double = 0
         var coreUsages: [CPUCoreUsage] = []
-        coreUsages.reserveCapacity(coreCount)
+        if includePerCore {
+            coreUsages.reserveCapacity(coreCount)
+        }
 
         for i in 0..<coreCount {
-            let curr = currentTicks[i]
+            let curr = scratchTicks[i]
             let prev = previousTicks[i]
 
             let userDelta = Double(curr.user &- prev.user) + Double(curr.nice &- prev.nice)
@@ -94,8 +107,10 @@ public final class CPUMonitor: @unchecked Sendable {
             totalSystemDelta += systemDelta
             totalIdleDelta += idleDelta
 
-            let usage = totalDelta > 0 ? min(100, max(0, ((userDelta + systemDelta) / totalDelta) * 100.0)) : 0
-            coreUsages.append(CPUCoreUsage(id: i, kind: coreKind(for: i, total: coreCount), usage: usage))
+            if includePerCore {
+                let usage = totalDelta > 0 ? min(100, max(0, ((userDelta + systemDelta) / totalDelta) * 100.0)) : 0
+                coreUsages.append(CPUCoreUsage(id: i, kind: coreKind(for: i, total: coreCount), usage: usage))
+            }
         }
 
         let allDelta = totalUserDelta + totalSystemDelta + totalIdleDelta

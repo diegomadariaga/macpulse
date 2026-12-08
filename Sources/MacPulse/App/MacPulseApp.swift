@@ -19,6 +19,11 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var detailWindow: NSWindow?
+    private lazy var fallbackStatusImage: NSImage? = {
+        let image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "MacPulse")
+        image?.isTemplate = true
+        return image
+    }()
 
     static func main() {
         let app = NSApplication.shared
@@ -32,7 +37,7 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         setupStatusItem()
         setupPopover()
 
-        appState.onMenuBarTextChanged = { [weak self] _ in
+        appState.onMenuBarNeedsUpdate = { [weak self] in
             self?.updateStatusItemAppearance()
         }
 
@@ -46,6 +51,7 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         guard let button = statusItem.button else { return }
+        button.title = ""
         button.target = self
         button.action = #selector(togglePopover(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -56,19 +62,21 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
     private func updateStatusItemAppearance() {
         guard let button = statusItem.button else { return }
-        button.title = ""
-        if let rendered = StatusBarRenderer.render(appState: appState) {
-            if statusItem.length != rendered.width {
-                statusItem.length = rendered.width
+        let scale = button.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+
+        switch StatusBarRenderer.renderIfNeeded(appState: appState, backingScale: scale) {
+        case .unchanged:
+            return
+        case let .rendered(image, width):
+            if statusItem.length != width {
+                statusItem.length = width
             }
-            button.image = rendered.image
-        } else {
+            button.image = image
+        case .fallbackIcon:
             if statusItem.length != 26 {
                 statusItem.length = 26
             }
-            let image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "MacPulse")
-            image?.isTemplate = true
-            button.image = image
+            button.image = fallbackStatusImage
         }
     }
 
@@ -77,7 +85,10 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
+        // No montar SwiftUI hasta que el usuario abra el popover (ahorra CPU y RAM en reposo)
+    }
 
+    private func makePopoverHostingController() -> NSHostingController<PopoverView> {
         let rootView = PopoverView(
             appState: appState,
             onOpenDetail: { [weak self] tab in
@@ -90,7 +101,7 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         )
         let hostingController = NSHostingController(rootView: rootView)
         hostingController.sizingOptions = [.preferredContentSize]
-        popover.contentViewController = hostingController
+        return hostingController
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
@@ -98,19 +109,20 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         if popover.isShown {
             popover.performClose(sender)
         } else {
-            if let hostingView = popover.contentViewController?.view {
-                hostingView.layoutSubtreeIfNeeded()
-                let fitting = hostingView.fittingSize
-                if fitting.width > 0 && fitting.height > 0 {
-                    let maxHeight = (NSScreen.main?.visibleFrame.height ?? 800) - 60
-                    popover.contentSize = NSSize(
-                        width: max(380, fitting.width),
-                        height: min(fitting.height, maxHeight)
-                    )
-                }
+            let hostingController = makePopoverHostingController()
+            popover.contentViewController = hostingController
+            let hostingView = hostingController.view
+            hostingView.layoutSubtreeIfNeeded()
+            let fitting = hostingView.fittingSize
+            if fitting.width > 0 && fitting.height > 0 {
+                let maxHeight = (NSScreen.main?.visibleFrame.height ?? 800) - 60
+                popover.contentSize = NSSize(
+                    width: max(380, fitting.width),
+                    height: min(fitting.height, maxHeight)
+                )
             }
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+            hostingView.window?.makeKey()
         }
     }
 
@@ -120,11 +132,14 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
     func popoverDidClose(_ notification: Notification) {
         appState.isPopoverVisible = false
+        // Desmontar el grafo de SwiftUI y liberar texturas RenderBox/Metal al cerrar
+        popover.contentViewController = nil
     }
 
     private func openDetailWindow(tab: DetailTab) {
         popover.performClose(nil)
         detailWindowState.selectedTab = tab
+        appState.needsProcessSampling = (tab == .compute || tab == .memory)
 
         if let window = detailWindow {
             window.makeKeyAndOrderFront(nil)
@@ -157,6 +172,9 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     func windowWillClose(_ notification: Notification) {
         if let closedWindow = notification.object as? NSWindow, closedWindow == detailWindow {
             appState.isDetailWindowVisible = false
+            appState.needsProcessSampling = false
+            closedWindow.contentViewController = nil
+            detailWindow = nil
         }
     }
 }

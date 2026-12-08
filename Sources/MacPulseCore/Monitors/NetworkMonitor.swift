@@ -36,7 +36,7 @@ public final class NetworkMonitor: @unchecked Sendable {
         pathMonitor.cancel()
     }
 
-    public func sample() -> NetworkMetrics {
+    public func sample(includeDetails: Bool = true) -> NetworkMetrics {
         lock.lock()
         defer { lock.unlock() }
 
@@ -54,15 +54,17 @@ public final class NetworkMonitor: @unchecked Sendable {
         }
         defer { freeifaddrs(ifaddrPointer) }
 
+        var ipBuffer = [UInt8](repeating: 0, count: Int(INET_ADDRSTRLEN))
+
         var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
         while let current = ptr {
             let ifa = current.pointee
-            let name = String(cString: ifa.ifa_name)
             let flags = Int32(ifa.ifa_flags)
-            let isUpAndRunning = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
             let isLoopback = (flags & IFF_LOOPBACK) != 0
 
-            if !isLoopback, shouldTrackInterface(name) {
+            if !isLoopback, let namePtr = ifa.ifa_name, shouldTrackCName(namePtr) {
+                let name = String(cString: namePtr)
+                let isUpAndRunning = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
                 if isUpAndRunning {
                     upFlags[name] = true
                 }
@@ -71,11 +73,15 @@ public final class NetworkMonitor: @unchecked Sendable {
                     if family == AF_LINK, let dataPtr = ifa.ifa_data {
                         let data = dataPtr.assumingMemoryBound(to: if_data.self).pointee
                         rawCounters[name] = CounterSample(inBytes: data.ifi_ibytes, outBytes: data.ifi_obytes)
-                    } else if family == AF_INET {
-                        var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                        let len = socklen_t(addr.pointee.sa_len)
-                        if getnameinfo(addr, len, &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
-                            let ip = String(decoding: hostname.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                    } else if includeDetails && family == AF_INET {
+                        var sinAddr = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                        let converted = ipBuffer.withUnsafeMutableBytes { rawBuf -> Bool in
+                            guard let base = rawBuf.baseAddress?.assumingMemoryBound(to: CChar.self) else { return false }
+                            return inet_ntop(AF_INET, &sinAddr, base, socklen_t(INET_ADDRSTRLEN)) != nil
+                        }
+                        if converted {
+                            let end = ipBuffer.firstIndex(of: 0) ?? ipBuffer.endIndex
+                            let ip = String(decoding: ipBuffer[..<end], as: UTF8.self)
                             if !ip.isEmpty && !ip.hasPrefix("169.254.") {
                                 ipAddresses[name] = ip
                             }
@@ -123,18 +129,20 @@ public final class NetworkMonitor: @unchecked Sendable {
             let hasActivity = ip != nil || sessIn > 0 || sessOut > 0 || name == activePrimaryInterfaceName
             guard isUp && hasActivity else { continue }
 
-            let displayName = friendlyInterfaceName(name)
-            let snapshot = NetworkInterfaceSnapshot(
-                name: name,
-                displayName: displayName,
-                ipAddress: ip,
-                downloadBytesPerSec: downRate,
-                uploadBytesPerSec: upRate,
-                sessionDownloadBytes: sessIn,
-                sessionUploadBytes: sessOut,
-                isActive: name == activePrimaryInterfaceName || ip != nil
-            )
-            snapshots.append(snapshot)
+            if includeDetails {
+                let displayName = friendlyInterfaceName(name)
+                let snapshot = NetworkInterfaceSnapshot(
+                    name: name,
+                    displayName: displayName,
+                    ipAddress: ip,
+                    downloadBytesPerSec: downRate,
+                    uploadBytesPerSec: upRate,
+                    sessionDownloadBytes: sessIn,
+                    sessionUploadBytes: sessOut,
+                    isActive: name == activePrimaryInterfaceName || ip != nil
+                )
+                snapshots.append(snapshot)
+            }
 
             if isPhysicalInterface(name) {
                 hasPhysical = true
@@ -150,18 +158,23 @@ public final class NetworkMonitor: @unchecked Sendable {
             }
         }
 
-        snapshots.sort { lhs, rhs in
-            if lhs.name == activePrimaryInterfaceName { return true }
-            if rhs.name == activePrimaryInterfaceName { return false }
-            let lhsRate = lhs.downloadBytesPerSec + lhs.uploadBytesPerSec
-            let rhsRate = rhs.downloadBytesPerSec + rhs.uploadBytesPerSec
-            if lhsRate != rhsRate { return lhsRate > rhsRate }
-            return lhs.name < rhs.name
-        }
+        let primarySnap: NetworkInterfaceSnapshot?
+        if includeDetails {
+            snapshots.sort { lhs, rhs in
+                if lhs.name == activePrimaryInterfaceName { return true }
+                if rhs.name == activePrimaryInterfaceName { return false }
+                let lhsRate = lhs.downloadBytesPerSec + lhs.uploadBytesPerSec
+                let rhsRate = rhs.downloadBytesPerSec + rhs.uploadBytesPerSec
+                if lhsRate != rhsRate { return lhsRate > rhsRate }
+                return lhs.name < rhs.name
+            }
 
-        let primarySnap = snapshots.first(where: { $0.name == activePrimaryInterfaceName })
-            ?? snapshots.first(where: { $0.ipAddress != nil && isPhysicalInterface($0.name) })
-            ?? snapshots.first
+            primarySnap = snapshots.first(where: { $0.name == activePrimaryInterfaceName })
+                ?? snapshots.first(where: { $0.ipAddress != nil && isPhysicalInterface($0.name) })
+                ?? snapshots.first
+        } else {
+            primarySnap = nil
+        }
 
         let totalDown = hasPhysical ? totalDownPhysical : totalDownFallback
         let totalUp = hasPhysical ? totalUpPhysical : totalUpFallback
@@ -173,11 +186,22 @@ public final class NetworkMonitor: @unchecked Sendable {
             uploadBytesPerSec: totalUp,
             sessionDownloadBytes: sessDown,
             sessionUploadBytes: sessUp,
-            primaryInterfaceName: primarySnap?.name ?? "—",
+            primaryInterfaceName: primarySnap?.name ?? activePrimaryInterfaceName ?? "—",
             primaryInterfaceDisplayName: primarySnap?.displayName ?? "Sin red",
             localIPAddress: primarySnap?.ipAddress,
             interfaces: snapshots
         )
+    }
+
+    private func shouldTrackCName(_ ptr: UnsafePointer<CChar>) -> Bool {
+        let c0 = ptr[0]
+        if c0 == 0x65 /* e */ && ptr[1] == 0x6E /* n */ { return true }
+        if c0 == 0x75 /* u */ && ptr[1] == 0x74 /* t */ && ptr[2] == 0x75 /* u */ && ptr[3] == 0x6E /* n */ { return true }
+        if c0 == 0x70 /* p */ {
+            if ptr[1] == 0x70 /* p */ && ptr[2] == 0x70 /* p */ { return true }
+            if ptr[1] == 0x64 /* d */ && ptr[2] == 0x70 /* p */ && ptr[3] == 0x5F /* _ */ && ptr[4] == 0x69 /* i */ && ptr[5] == 0x70 /* p */ { return true }
+        }
+        return false
     }
 
     public func resetSessionTotals() {
@@ -192,13 +216,6 @@ public final class NetworkMonitor: @unchecked Sendable {
             return UInt64(current - previous)
         }
         return (UInt64(UInt32.max) - UInt64(previous)) + UInt64(current) + 1
-    }
-
-    private func shouldTrackInterface(_ name: String) -> Bool {
-        if name.hasPrefix("en") || name.hasPrefix("utun") || name.hasPrefix("pdp_ip") || name.hasPrefix("ppp") {
-            return true
-        }
-        return false
     }
 
     private func isPhysicalInterface(_ name: String) -> Bool {

@@ -1,27 +1,56 @@
 import Foundation
+import Darwin
 import IOKit
 
 public final class StorageMonitor: @unchecked Sendable {
+    private nonisolated(unsafe) static let statsKey = "Statistics" as CFString
+    private static let fullVolumeKeys: [URLResourceKey] = [
+        .volumeNameKey,
+        .volumeTotalCapacityKey,
+        .volumeAvailableCapacityKey,
+        .volumeAvailableCapacityForImportantUsageKey,
+        .volumeIsInternalKey,
+        .volumeIsRemovableKey,
+        .volumeIsEjectableKey,
+        .volumeIsLocalKey
+    ]
+    private static let fullVolumeKeySet = Set(fullVolumeKeys)
+
     private let lock = NSLock()
     private var previousReadBytes: UInt64?
     private var previousWriteBytes: UInt64?
     private var lastIOTime: CFAbsoluteTime?
     private var cachedVolumes: [VolumeSnapshot] = []
     private var lastVolumeRefreshTime: CFAbsoluteTime = 0
+    private var cachedHasPurgeableData: Bool = false
 
     public init() {}
 
-    public func sample(forceVolumeRefresh: Bool = false) -> StorageMetrics {
+    public func sample(
+        forceVolumeRefresh: Bool = false,
+        includeDiskIO: Bool = true,
+        includePurgeable: Bool = true
+    ) -> StorageMetrics {
         lock.lock()
         defer { lock.unlock() }
 
         let now = CFAbsoluteTimeGetCurrent()
-        if forceVolumeRefresh || cachedVolumes.isEmpty || (now - lastVolumeRefreshTime) >= 5.0 {
-            cachedVolumes = Self.fetchMountedVolumes()
+        let ttl: CFAbsoluteTime = includePurgeable ? 30.0 : 60.0
+        let needsPurgeableUpgrade = includePurgeable && !cachedHasPurgeableData
+
+        if forceVolumeRefresh || cachedVolumes.isEmpty || needsPurgeableUpgrade || (now - lastVolumeRefreshTime) >= ttl {
+            if includePurgeable {
+                cachedVolumes = Self.fetchMountedVolumes()
+                cachedHasPurgeableData = true
+            } else if let rootSnap = Self.fetchRootVolumeLightweight() {
+                // Evitar invocar CacheDelete XPC cuando solo está activa la barra de menú
+                cachedVolumes = [rootSnap]
+                cachedHasPurgeableData = false
+            }
             lastVolumeRefreshTime = now
         }
 
-        let (readRate, writeRate) = sampleDiskIO(now: now)
+        let (readRate, writeRate) = includeDiskIO ? sampleDiskIO(now: now) : (0, 0)
 
         return StorageMetrics(
             volumes: cachedVolumes,
@@ -34,6 +63,7 @@ public final class StorageMonitor: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         cachedVolumes = Self.fetchMountedVolumes()
+        cachedHasPurgeableData = true
         lastVolumeRefreshTime = CFAbsoluteTimeGetCurrent()
         return cachedVolumes
     }
@@ -57,11 +87,9 @@ public final class StorageMonitor: @unchecked Sendable {
             if service == 0 { break }
             defer { IOObjectRelease(service) }
 
-            var propsRef: Unmanaged<CFMutableDictionary>?
-            let propRes = IORegistryEntryCreateCFProperties(service, &propsRef, kCFAllocatorDefault, 0)
-            guard propRes == KERN_SUCCESS,
-                  let dict = propsRef?.takeRetainedValue() as? [String: Any],
-                  let stats = dict["Statistics"] as? [String: Any] else {
+            // Solicitar únicamente Statistics en vez de todo el diccionario IOKit
+            guard let statsRef = IORegistryEntryCreateCFProperty(service, Self.statsKey, kCFAllocatorDefault, 0),
+                  let stats = statsRef.takeRetainedValue() as? NSDictionary else {
                 continue
             }
 
@@ -91,32 +119,45 @@ public final class StorageMonitor: @unchecked Sendable {
         return (deltaRead / elapsed, deltaWrite / elapsed)
     }
 
-    private static func fetchMountedVolumes() -> [VolumeSnapshot] {
-        let keys: [URLResourceKey] = [
-            .volumeNameKey,
-            .volumeTotalCapacityKey,
-            .volumeAvailableCapacityKey,
-            .volumeAvailableCapacityForImportantUsageKey,
-            .volumeIsInternalKey,
-            .volumeIsRemovableKey,
-            .volumeIsEjectableKey,
-            .volumeIsLocalKey
-        ]
+    /// Lectura ultra ligera del volumen raíz mediante statfs (sin disparar CacheDelete XPC).
+    private static func fetchRootVolumeLightweight() -> VolumeSnapshot? {
+        var fs = statfs()
+        guard statfs("/", &fs) == 0 else { return nil }
+        let blockSize = UInt64(fs.f_bsize)
+        let totalBytes = UInt64(fs.f_blocks) * blockSize
+        guard totalBytes > 0 else { return nil }
+        let availBytes = UInt64(fs.f_bavail) * blockSize
+        let usedBytes = totalBytes > availBytes ? (totalBytes - availBytes) : 0
+        return VolumeSnapshot(
+            name: "Macintosh HD",
+            mountPath: "/",
+            totalBytes: totalBytes,
+            availableBytes: availBytes,
+            strictFreeBytes: availBytes,
+            purgeableBytes: 0,
+            usedBytes: usedBytes,
+            isInternal: true,
+            isRemovable: false,
+            isRoot: true
+        )
+    }
 
+    private static func fetchMountedVolumes() -> [VolumeSnapshot] {
         guard let urls = FileManager.default.mountedVolumeURLs(
-            includingResourceValuesForKeys: keys,
+            includingResourceValuesForKeys: fullVolumeKeys,
             options: [.skipHiddenVolumes]
         ) else {
             return []
         }
 
         var results: [VolumeSnapshot] = []
+        results.reserveCapacity(urls.count)
         for url in urls {
             let path = url.path
             // Omitir volúmenes internos virtuales de macOS que duplican o no son discos reales
             if path.hasPrefix("/System/Volumes/") { continue }
 
-            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+            guard let values = try? url.resourceValues(forKeys: fullVolumeKeySet),
                   let totalInt = values.volumeTotalCapacity,
                   totalInt > 0 else {
                 continue

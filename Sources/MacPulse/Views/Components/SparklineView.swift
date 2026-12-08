@@ -37,7 +37,12 @@ struct SparklineView: View {
             if let fixedMax = maxValue {
                 computedMax = max(fixedMax, 0.001)
             } else {
-                let peak = series.flatMap(\.values).max() ?? 0
+                var peak: Double = 0
+                for item in series {
+                    for value in item.values where value > peak {
+                        peak = value
+                    }
+                }
                 computedMax = max(peak * 1.15, minCeiling)
             }
 

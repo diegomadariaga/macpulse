@@ -2,21 +2,31 @@ import Foundation
 import Darwin
 
 public final class MemoryMonitor: @unchecked Sendable {
-    public init() {}
+    private let hostPort: mach_port_t
+    private let totalBytes: UInt64
+    private let pageSize: UInt64
 
-    public func sample() -> MemoryMetrics {
-        let totalBytes = ProcessInfo.processInfo.physicalMemory
+    public init() {
+        let port = mach_host_self()
+        self.hostPort = port
+        self.totalBytes = ProcessInfo.processInfo.physicalMemory
 
-        var pageSize: vm_size_t = 0
-        host_page_size(mach_host_self(), &pageSize)
-        let page = UInt64(pageSize > 0 ? pageSize : 16384)
+        var rawPageSize: vm_size_t = 0
+        host_page_size(port, &rawPageSize)
+        self.pageSize = UInt64(rawPageSize > 0 ? rawPageSize : 16384)
+    }
 
+    deinit {
+        mach_port_deallocate(mach_task_self_, hostPort)
+    }
+
+    public func sample(includeExtendedDetails: Bool = true) -> MemoryMetrics {
         var vmStats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
 
         let kr = withUnsafeMutablePointer(to: &vmStats) { ptr in
             ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, intPtr, &count)
+                host_statistics64(hostPort, HOST_VM_INFO64, intPtr, &count)
             }
         }
 
@@ -28,14 +38,25 @@ public final class MemoryMonitor: @unchecked Sendable {
         let purgeablePages = UInt64(vmStats.purgeable_count)
         let appPages = internalPages > purgeablePages ? (internalPages - purgeablePages) : 0
 
-        let appBytes = appPages * page
-        let wiredBytes = UInt64(vmStats.wire_count) * page
-        let compressedBytes = UInt64(vmStats.compressor_page_count) * page
+        let appBytes = appPages * pageSize
+        let wiredBytes = UInt64(vmStats.wire_count) * pageSize
+        let compressedBytes = UInt64(vmStats.compressor_page_count) * pageSize
         let usedBytes = min(totalBytes, appBytes + wiredBytes + compressedBytes)
         let freeBytes = totalBytes > usedBytes ? (totalBytes - usedBytes) : 0
 
-        let (swapUsed, swapTotal) = readSwapUsage()
-        let pressure = readMemoryPressure(usedPercent: totalBytes > 0 ? Double(usedBytes) / Double(totalBytes) * 100.0 : 0)
+        let swapUsed: UInt64
+        let swapTotal: UInt64
+        let pressure: MemoryPressureLevel
+        if includeExtendedDetails {
+            let swap = readSwapUsage()
+            swapUsed = swap.used
+            swapTotal = swap.total
+            pressure = readMemoryPressure(usedPercent: totalBytes > 0 ? Double(usedBytes) / Double(totalBytes) * 100.0 : 0)
+        } else {
+            swapUsed = 0
+            swapTotal = 0
+            pressure = .normal
+        }
 
         return MemoryMetrics(
             totalBytes: totalBytes,

@@ -57,7 +57,9 @@ public final class AppState {
     // MARK: - Visibilidad para ahorro inteligente
     public var isPopoverVisible: Bool = false {
         didSet {
-            if isPopoverVisible && !oldValue {
+            guard isPopoverVisible != oldValue else { return }
+            syncSamplingPlan()
+            if isPopoverVisible {
                 triggerImmediateSample(forceVolumeRefresh: true)
             }
         }
@@ -65,8 +67,20 @@ public final class AppState {
 
     public var isDetailWindowVisible: Bool = false {
         didSet {
-            if isDetailWindowVisible && !oldValue {
+            guard isDetailWindowVisible != oldValue else { return }
+            syncSamplingPlan()
+            if isDetailWindowVisible {
                 triggerImmediateSample(forceVolumeRefresh: true)
+            }
+        }
+    }
+
+    public var needsProcessSampling: Bool = false {
+        didSet {
+            guard needsProcessSampling != oldValue else { return }
+            syncSamplingPlan()
+            if needsProcessSampling && isDetailWindowVisible {
+                triggerImmediateSample(forceVolumeRefresh: false)
             }
         }
     }
@@ -82,7 +96,7 @@ public final class AppState {
     public var scanError: String?
 
     // MARK: - Callback para actualizar el NSStatusItem sin polling extra
-    public var onMenuBarTextChanged: ((String?) -> Void)?
+    public var onMenuBarNeedsUpdate: (() -> Void)?
 
     // MARK: - Motores privados
     private let networkMonitor = NetworkMonitor()
@@ -94,10 +108,114 @@ public final class AppState {
     private let diskScanner = DiskScanner()
 
     private let samplingQueue = DispatchQueue(label: "com.macpulse.sampler", qos: .utility)
-    private var timerTask: Task<Void, Never>?
+    private let coordinator = SamplerCoordinator()
     private var scanTask: Task<Void, Never>?
-    private var tickCount: Int = 0
     private var volumeObservers: [NSObjectProtocol] = []
+
+    private struct SamplingPlan: Sendable, Equatable {
+        var expanded: Bool
+        var needsProcesses: Bool
+        var config: MenuBarConfig
+
+        var hasAnyWork: Bool {
+            expanded || config.hasAnyEnabled
+        }
+    }
+
+    private final class SamplerCoordinator: @unchecked Sendable {
+        private let lock = NSLock()
+        private var plan = SamplingPlan(expanded: false, needsProcesses: false, config: MenuBarConfig())
+        private var timer: DispatchSourceTimer?
+        private var isTimerResumed = false
+        private var isRunning = false
+        private var isSamplingInFlight = false
+        private var tickCount: Int = 0
+        private var hasProcessSnapshot = false
+
+        func updatePlan(_ newPlan: SamplingPlan) {
+            lock.lock()
+            plan = newPlan
+            let shouldBeActive = isRunning && newPlan.hasAnyWork
+            if let timer {
+                if shouldBeActive && !isTimerResumed {
+                    timer.resume()
+                    isTimerResumed = true
+                } else if !shouldBeActive && isTimerResumed {
+                    timer.suspend()
+                    isTimerResumed = false
+                }
+            }
+            lock.unlock()
+        }
+
+        func markProcessSnapshotLoaded(_ loaded: Bool) {
+            lock.lock()
+            hasProcessSnapshot = loaded
+            lock.unlock()
+        }
+
+        func currentPlan() -> SamplingPlan {
+            lock.lock()
+            defer { lock.unlock() }
+            return plan
+        }
+
+        func beginSampling() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if isSamplingInFlight { return false }
+            isSamplingInFlight = true
+            return true
+        }
+
+        func endSampling() {
+            lock.lock()
+            isSamplingInFlight = false
+            lock.unlock()
+        }
+
+        func nextTickInfo() -> (plan: SamplingPlan, tick: Int, needsProcessBootstrap: Bool) {
+            lock.lock()
+            defer { lock.unlock() }
+            tickCount &+= 1
+            return (plan, tickCount, !hasProcessSnapshot)
+        }
+
+        func start(on queue: DispatchQueue, handler: @escaping @Sendable () -> Void) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard timer == nil else { return }
+            isRunning = true
+
+            let source = DispatchSource.makeTimerSource(flags: [], queue: queue)
+            // Leeway de 150 ms permite timer coalescing en macOS para reducir wakeups de CPU
+            source.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1), leeway: .milliseconds(150))
+            source.setEventHandler(handler: handler)
+            timer = source
+
+            if plan.hasAnyWork {
+                source.resume()
+                isTimerResumed = true
+            }
+        }
+
+        func stop() {
+            lock.lock()
+            let existing = timer
+            let resumed = isTimerResumed
+            timer = nil
+            isTimerResumed = false
+            isRunning = false
+            lock.unlock()
+
+            if let existing {
+                if !resumed {
+                    existing.resume()
+                }
+                existing.cancel()
+            }
+        }
+    }
 
     private enum DefaultsKey {
         static let showNetwork = "macpulse.menubar.showNetwork"
@@ -110,25 +228,76 @@ public final class AppState {
     public init() {
         self.menuBarConfig = Self.loadMenuBarConfig()
         observeVolumeChanges()
+        syncSamplingPlan()
     }
 
     public func start() {
-        guard timerTask == nil else { return }
+        syncSamplingPlan()
         // Primera lectura rápida inicial para poblar la barra de menú inmediatamente
-        triggerImmediateSample(forceVolumeRefresh: true)
+        triggerImmediateSample(forceVolumeRefresh: false)
 
-        timerTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, let self else { break }
-                self.performScheduledTick()
+        let netMon = networkMonitor
+        let cpuMon = cpuMonitor
+        let gpuMon = gpuMonitor
+        let memMon = memoryMonitor
+        let procMon = processMonitor
+        let stoMon = storageMonitor
+        let coord = coordinator
+
+        coord.start(on: samplingQueue) { [weak self] in
+            guard coord.beginSampling() else { return }
+            defer { coord.endSampling() }
+
+            let info = coord.nextTickInfo()
+            let plan = info.plan
+            guard plan.hasAnyWork else { return }
+
+            let expanded = plan.expanded
+            let config = plan.config
+
+            let needNetwork = expanded || config.showNetwork
+            let needCPU = expanded || config.showCPU
+            let needGPU = expanded || config.showGPU
+            let needMemory = expanded || config.showMemory
+            // Con UI cerrado, actualizar disco solo cada 30 s (statfs) en vez de cada 1 s
+            let needStorage = expanded || (config.showDisk && (info.tick % 30 == 0))
+            let needProcesses = expanded && plan.needsProcesses && (info.tick % 2 == 0 || info.needsProcessBootstrap)
+
+            guard needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses else {
+                return
+            }
+
+            let payload = Self.collectSample(
+                networkMonitor: netMon,
+                cpuMonitor: cpuMon,
+                gpuMonitor: gpuMon,
+                memoryMonitor: memMon,
+                processMonitor: procMon,
+                storageMonitor: stoMon,
+                needNetwork: needNetwork,
+                needCPU: needCPU,
+                needGPU: needGPU,
+                needMemory: needMemory,
+                needStorage: needStorage,
+                needProcesses: needProcesses,
+                expanded: expanded,
+                forceVolumeRefresh: false
+            )
+
+            if payload.processes != nil {
+                coord.markProcessSnapshotLoaded(true)
+            }
+
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.apply(payload)
+                }
             }
         }
     }
 
     public func stop() {
-        timerTask?.cancel()
-        timerTask = nil
+        coordinator.stop()
         scanTask?.cancel()
         scanTask = nil
     }
@@ -263,116 +432,134 @@ public final class AppState {
         let processes: (topCPU: [ProcessSample], topMemory: [ProcessSample])?
     }
 
-    private func performScheduledTick() {
-        tickCount += 1
-        let expanded = isExpandedUIActive
-        let config = menuBarConfig
-
-        let needNetwork = expanded || config.showNetwork
-        let needCPU = expanded || config.showCPU
-        let needGPU = expanded || config.showGPU
-        let needMemory = expanded || config.showMemory
-        let needStorage = expanded || config.showDisk
-        let needProcesses = expanded && (tickCount % 2 == 0 || topCPUProcesses.isEmpty)
-
-        // Si no hay nada visible ni en barra ni en ventanas, no hacer trabajo innecesario
-        if !needNetwork && !needCPU && !needGPU && !needMemory && !needStorage {
-            onMenuBarTextChanged?(menuBarTitle)
-            return
-        }
-
-        enqueueSample(
-            needNetwork: needNetwork,
-            needCPU: needCPU,
-            needGPU: needGPU,
-            needMemory: needMemory,
-            needStorage: needStorage,
-            needProcesses: needProcesses,
-            forceVolumeRefresh: false
-        )
+    private func syncSamplingPlan() {
+        coordinator.updatePlan(SamplingPlan(
+            expanded: isExpandedUIActive,
+            needsProcesses: needsProcessSampling,
+            config: menuBarConfig
+        ))
     }
 
-    private func triggerImmediateSample(forceVolumeRefresh: Bool) {
-        let expanded = isExpandedUIActive
-        let config = menuBarConfig
-        enqueueSample(
-            needNetwork: expanded || config.showNetwork,
-            needCPU: expanded || config.showCPU,
-            needGPU: expanded || config.showGPU,
-            needMemory: expanded || config.showMemory,
-            needStorage: expanded || config.showDisk,
-            needProcesses: expanded,
-            forceVolumeRefresh: forceVolumeRefresh
-        )
-    }
-
-    private func enqueueSample(
+    private nonisolated static func collectSample(
+        networkMonitor: NetworkMonitor,
+        cpuMonitor: CPUMonitor,
+        gpuMonitor: GPUMonitor,
+        memoryMonitor: MemoryMonitor,
+        processMonitor: ProcessMonitor,
+        storageMonitor: StorageMonitor,
         needNetwork: Bool,
         needCPU: Bool,
         needGPU: Bool,
         needMemory: Bool,
         needStorage: Bool,
         needProcesses: Bool,
+        expanded: Bool,
         forceVolumeRefresh: Bool
-    ) {
+    ) -> SamplePayload {
+        let netSnap = needNetwork ? networkMonitor.sample(includeDetails: expanded) : nil
+        let cpuSnap = needCPU ? cpuMonitor.sample(includePerCore: expanded) : nil
+        let gpuSnap = needGPU ? gpuMonitor.sample() : nil
+        let memSnap = needMemory ? memoryMonitor.sample(includeExtendedDetails: expanded) : nil
+        let stoSnap = needStorage ? storageMonitor.sample(
+            forceVolumeRefresh: forceVolumeRefresh,
+            includeDiskIO: expanded,
+            includePurgeable: expanded
+        ) : nil
+        let procSnap = needProcesses ? processMonitor.sample(topCount: 8) : nil
+
+        return SamplePayload(
+            network: netSnap,
+            cpu: cpuSnap,
+            gpu: gpuSnap,
+            memory: memSnap,
+            storage: stoSnap,
+            processes: procSnap
+        )
+    }
+
+    private func triggerImmediateSample(forceVolumeRefresh: Bool) {
+        let expanded = isExpandedUIActive
+        let config = menuBarConfig
+        let needNetwork = expanded || config.showNetwork
+        let needCPU = expanded || config.showCPU
+        let needGPU = expanded || config.showGPU
+        let needMemory = expanded || config.showMemory
+        let needStorage = expanded || config.showDisk
+        let needProcesses = expanded && needsProcessSampling
+
+        guard needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses else {
+            onMenuBarNeedsUpdate?()
+            return
+        }
+
         let netMon = networkMonitor
         let cpuMon = cpuMonitor
         let gpuMon = gpuMonitor
         let memMon = memoryMonitor
         let procMon = processMonitor
         let stoMon = storageMonitor
+        let coord = coordinator
 
         samplingQueue.async { [weak self] in
-            let netSnap = needNetwork ? netMon.sample() : nil
-            let cpuSnap = needCPU ? cpuMon.sample() : nil
-            let gpuSnap = needGPU ? gpuMon.sample() : nil
-            let memSnap = needMemory ? memMon.sample() : nil
-            let stoSnap = needStorage ? stoMon.sample(forceVolumeRefresh: forceVolumeRefresh) : nil
-            let procSnap = needProcesses ? procMon.sample(topCount: 8) : nil
-
-            let payload = SamplePayload(
-                network: netSnap,
-                cpu: cpuSnap,
-                gpu: gpuSnap,
-                memory: memSnap,
-                storage: stoSnap,
-                processes: procSnap
+            let payload = Self.collectSample(
+                networkMonitor: netMon,
+                cpuMonitor: cpuMon,
+                gpuMonitor: gpuMon,
+                memoryMonitor: memMon,
+                processMonitor: procMon,
+                storageMonitor: stoMon,
+                needNetwork: needNetwork,
+                needCPU: needCPU,
+                needGPU: needGPU,
+                needMemory: needMemory,
+                needStorage: needStorage,
+                needProcesses: needProcesses,
+                expanded: expanded,
+                forceVolumeRefresh: forceVolumeRefresh
             )
 
-            Task { @MainActor [weak self] in
-                self?.apply(payload)
+            if payload.processes != nil {
+                coord.markProcessSnapshotLoaded(true)
+            }
+
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.apply(payload)
+                }
             }
         }
     }
 
     private func apply(_ payload: SamplePayload) {
         if let net = payload.network {
-            network = net
+            if network != net { network = net }
             networkDownloadHistory.append(net.downloadBytesPerSec)
             networkUploadHistory.append(net.uploadBytesPerSec)
         }
         if let c = payload.cpu {
-            cpu = c
+            if cpu != c { cpu = c }
             cpuHistory.append(c.totalUsage)
         }
         if let g = payload.gpu {
-            gpu = g
+            if gpu != g { gpu = g }
             gpuHistory.append(g.deviceUtilization)
         }
         if let m = payload.memory {
-            memory = m
+            if memory != m { memory = m }
             memoryHistory.append(m.usagePercent)
         }
         if let s = payload.storage {
-            storage = s
-            diskReadHistory.append(s.readBytesPerSec)
-            diskWriteHistory.append(s.writeBytesPerSec)
+            if storage != s { storage = s }
+            if isExpandedUIActive {
+                diskReadHistory.append(s.readBytesPerSec)
+                diskWriteHistory.append(s.writeBytesPerSec)
+            }
         }
         if let p = payload.processes {
-            topCPUProcesses = p.topCPU
-            topMemoryProcesses = p.topMemory
+            if topCPUProcesses != p.topCPU { topCPUProcesses = p.topCPU }
+            if topMemoryProcesses != p.topMemory { topMemoryProcesses = p.topMemory }
         }
-        onMenuBarTextChanged?(menuBarTitle)
+        onMenuBarNeedsUpdate?()
     }
 
     // MARK: - Observadores de volúmenes y persistencia
@@ -422,6 +609,10 @@ public final class AppState {
         defaults.set(menuBarConfig.showGPU, forKey: DefaultsKey.showGPU)
         defaults.set(menuBarConfig.showMemory, forKey: DefaultsKey.showMemory)
         defaults.set(menuBarConfig.showDisk, forKey: DefaultsKey.showDisk)
-        onMenuBarTextChanged?(menuBarTitle)
+        syncSamplingPlan()
+        onMenuBarNeedsUpdate?()
+        if menuBarConfig.hasAnyEnabled {
+            triggerImmediateSample(forceVolumeRefresh: false)
+        }
     }
 }

@@ -54,5 +54,18 @@ struct DetailWindowView: View {
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .frame(minWidth: 780, minHeight: 540)
+        .onAppear {
+            syncProcessSampling(for: windowState.selectedTab)
+        }
+        .onChange(of: windowState.selectedTab) { _, newTab in
+            syncProcessSampling(for: newTab)
+        }
+        .onDisappear {
+            appState.needsProcessSampling = false
+        }
+    }
+
+    private func syncProcessSampling(for tab: DetailTab) {
+        appState.needsProcessSampling = (tab == .compute || tab == .memory)
     }
 }
