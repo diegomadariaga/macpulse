@@ -58,8 +58,8 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         guard let button = statusItem.button else { return }
         button.title = ""
         if let rendered = StatusBarRenderer.render(appState: appState) {
-            if statusItem.length != rendered.width + 2 {
-                statusItem.length = rendered.width + 2
+            if statusItem.length != rendered.width {
+                statusItem.length = rendered.width
             }
             button.image = rendered.image
         } else {

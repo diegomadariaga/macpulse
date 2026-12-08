@@ -4,10 +4,10 @@ import MacPulseCore
 @MainActor
 enum StatusBarRenderer {
     private static let height: CGFloat = 22
-    private static let horizontalPadding: CGFloat = 4
-    private static let columnSpacing: CGFloat = 8
-    private static let networkColumnWidth: CGFloat = 68
-    private static let metricColumnWidth: CGFloat = 32
+    private static let horizontalPadding: CGFloat = 1
+    private static let columnSpacing: CGFloat = 5
+    private static let networkColumnWidth: CGFloat = 56
+    private static let metricColumnWidth: CGFloat = 28
 
     private struct Column {
         enum Kind {
@@ -65,10 +65,10 @@ enum StatusBarRenderer {
         let totalWidth = ceil(columnsWidth + horizontalPadding * 2)
         let size = NSSize(width: totalWidth, height: height)
 
-        let arrowFont = NSFont.systemFont(ofSize: 9.0, weight: .bold)
-        let speedFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
-        let labelFont = NSFont.systemFont(ofSize: 7.5, weight: .bold)
-        let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold)
+        let speedFont = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .semibold)
+        let arrowFont = NSFont.systemFont(ofSize: 8.5, weight: .bold)
+        let labelFont = NSFont.systemFont(ofSize: 7.0, weight: .bold)
+        let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .semibold)
 
         let rightAlign = NSMutableParagraphStyle()
         rightAlign.alignment = .right
@@ -109,23 +109,22 @@ enum StatusBarRenderer {
             for column in columns {
                 switch column.kind {
                 case let .network(down, up):
-                    // Fila superior: bajada
+                    // Flechas fijas alineadas verticalmente + números compactos a la derecha
                     NSString(string: "↓").draw(
-                        in: NSRect(x: x, y: 11.0, width: 10, height: 10),
+                        in: NSRect(x: x, y: 11.0, width: 8, height: 10),
                         withAttributes: arrowAttrs
                     )
                     NSString(string: down).draw(
-                        in: NSRect(x: x + 9, y: 11.0, width: column.width - 9, height: 10),
+                        in: NSRect(x: x + 7, y: 11.0, width: column.width - 7, height: 10),
                         withAttributes: speedAttrs
                     )
 
-                    // Fila inferior: subida
                     NSString(string: "↑").draw(
-                        in: NSRect(x: x, y: 1.0, width: 10, height: 10),
+                        in: NSRect(x: x, y: 1.0, width: 8, height: 10),
                         withAttributes: arrowAttrs
                     )
                     NSString(string: up).draw(
-                        in: NSRect(x: x + 9, y: 1.0, width: column.width - 9, height: 10),
+                        in: NSRect(x: x + 7, y: 1.0, width: column.width - 7, height: 10),
                         withAttributes: speedAttrs
                     )
 
@@ -135,7 +134,7 @@ enum StatusBarRenderer {
                         withAttributes: labelAttrs
                     )
                     NSString(string: value).draw(
-                        in: NSRect(x: x, y: 0.5, width: column.width, height: 11),
+                        in: NSRect(x: x, y: 0.5, width: column.width, height: 10.5),
                         withAttributes: valueAttrs
                     )
                 }
