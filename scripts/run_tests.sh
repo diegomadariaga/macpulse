@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TEST_DIR="$ROOT_DIR/.build/test-runner"
+SDK="$(xcrun --show-sdk-path)"
+
+cd "$ROOT_DIR"
+
+if swift test >/dev/null 2>&1; then
+    swift test
+    exit 0
+fi
+
+echo "→ Ejecutando suite de pruebas con swiftc..."
+rm -rf "$TEST_DIR"
+mkdir -p "$TEST_DIR"
+
+CORE_FILES=()
+while IFS= read -r f; do CORE_FILES+=("$f"); done < <(find Sources/MacPulseCore -name '*.swift' | sort)
+
+swiftc -Onone -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
+    -framework AppKit -framework SwiftUI -framework IOKit -framework Network \
+    -emit-module -emit-object -parse-as-library \
+    -module-name MacPulseCore \
+    -emit-module-path "$TEST_DIR/MacPulseCore.swiftmodule" \
+    -o "$TEST_DIR/MacPulseCore.o" \
+    "${CORE_FILES[@]}"
+
+cat > "$TEST_DIR/TestMain.swift" <<'EOF'
+import Foundation
+import MacPulseCore
+
+func assertTrue(_ cond: Bool, _ msg: String) {
+    if !cond {
+        fputs("FAIL: \(msg)\n", stderr)
+        exit(1)
+    }
+}
+
+@main
+struct MacPulseTestRunner {
+    static func main() async throws {
+        // 1. RingBuffer
+        var buf = RingBuffer<Int>(capacity: 3)
+        for v in 1...5 { buf.append(v) }
+        assertTrue(buf.elements == [3, 4, 5], "RingBuffer order")
+        assertTrue(buf.latest == 5, "RingBuffer latest")
+        print("✓ RingBufferTests")
+
+        // 2. Formatting
+        assertTrue(Formatting.speed(0) == "0 B/s", "speed 0")
+        assertTrue(Formatting.speed(1536) == "1.5 KB/s", "speed KB")
+        assertTrue(Formatting.memoryBytes(1024 * 1024 * 1024) == "1.00 GB", "memory GB")
+        assertTrue(Formatting.diskBytes(1_000_000_000) == "1.00 GB", "disk GB")
+        print("✓ FormattingTests")
+
+        // 3. CPU
+        let cpuMon = CPUMonitor()
+        _ = cpuMon.sample()
+        try await Task.sleep(for: .milliseconds(200))
+        let cpu2 = cpuMon.sample()
+        assertTrue(cpu2.cores.count > 0, "CPU cores > 0")
+        assertTrue(cpu2.totalUsage >= 0 && cpu2.totalUsage <= 100, "CPU range")
+        print("✓ CPUMonitor: \(Formatting.percent(cpu2.totalUsage, decimals: 1)) (\(cpu2.performanceCoreCount)P / \(cpu2.efficiencyCoreCount)E, \(cpu2.cores.count) total)")
+
+        // 4. GPU
+        let gpuMon = GPUMonitor()
+        let gpu = gpuMon.sample()
+        assertTrue(gpu.isAvailable, "GPU IOAccelerator available")
+        assertTrue(gpu.deviceUtilization >= 0 && gpu.deviceUtilization <= 100, "GPU util range")
+        print("✓ GPUMonitor: \(gpu.modelName) — \(Formatting.percent(gpu.deviceUtilization, decimals: 1)) (VRAM en uso: \(Formatting.memoryBytes(gpu.inUseMemoryBytes)))")
+
+        // 5. Memory
+        let memMon = MemoryMonitor()
+        let mem = memMon.sample()
+        assertTrue(mem.totalBytes > 0 && mem.usedBytes > 0 && mem.usedBytes <= mem.totalBytes, "Memory valid")
+        print("✓ MemoryMonitor: \(Formatting.memoryBytes(mem.usedBytes)) / \(Formatting.memoryBytes(mem.totalBytes)) (\(Formatting.percent(mem.usagePercent, decimals: 1)), Presión: \(mem.pressure.rawValue), Swap: \(Formatting.memoryBytes(mem.swapUsedBytes)))")
+
+        // 6. Network
+        let netMon = NetworkMonitor()
+        _ = netMon.sample()
+        try await Task.sleep(for: .milliseconds(200))
+        let net = netMon.sample()
+        assertTrue(net.downloadBytesPerSec >= 0 && net.uploadBytesPerSec >= 0, "Network non-negative")
+        print("✓ NetworkMonitor: ↓\(Formatting.speed(net.downloadBytesPerSec)) ↑\(Formatting.speed(net.uploadBytesPerSec)) · \(net.primaryInterfaceDisplayName) (\(net.localIPAddress ?? "sin IP"))")
+
+        // 7. ProcessMonitor
+        let procMon = ProcessMonitor()
+        _ = procMon.sample(topCount: 5)
+        try await Task.sleep(for: .milliseconds(200))
+        let (topCPU, topMem) = procMon.sample(topCount: 5)
+        assertTrue(!topMem.isEmpty && topMem[0].memoryBytes > 0, "ProcessMonitor topMem")
+        print("✓ ProcessMonitor: Top RAM = \(topMem[0].name) (\(Formatting.memoryBytes(topMem[0].memoryBytes))), Top CPU = \(topCPU.first?.name ?? "-")")
+
+        // 8. StorageMonitor
+        let stoMon = StorageMonitor()
+        _ = stoMon.sample(forceVolumeRefresh: true)
+        try await Task.sleep(for: .milliseconds(150))
+        let sto = stoMon.sample(forceVolumeRefresh: false)
+        assertTrue(sto.rootVolume != nil && (sto.rootVolume?.totalBytes ?? 0) > 0, "Storage root volume")
+        if let root = sto.rootVolume {
+            print("✓ StorageMonitor: \(root.name) \(Formatting.diskBytes(root.usedBytes)) / \(Formatting.diskBytes(root.totalBytes)) (disp: \(Formatting.diskBytes(root.availableBytes)), purgable: \(Formatting.diskBytes(root.purgeableBytes))) · \(sto.volumes.count) volumen(es)")
+        }
+
+        // 9. DiskScanner
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macpulse-scanner-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let subDir = tempDir.appendingPathComponent("big-folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        try Data(repeating: 0xAB, count: 128 * 1024).write(to: subDir.appendingPathComponent("payload.bin"))
+        try Data("hola".utf8).write(to: tempDir.appendingPathComponent("small.txt"))
+
+        let scanner = DiskScanner()
+        let scanRes = try await scanner.scan(rootURL: tempDir) { _ in }
+        assertTrue(scanRes.root.sizeBytes >= 128 * 1024, "Scanner size")
+        assertTrue(scanRes.root.children.first?.name == "big-folder", "Scanner sort order")
+        var mutableRoot = scanRes.root
+        let freed = mutableRoot.removeNode(at: subDir)
+        assertTrue((freed ?? 0) >= 128 * 1024, "Scanner removeNode")
+        print("✓ DiskScanner: escaneo y actualización tras borrado OK")
+
+        print("\n✅ Todas las pruebas pasaron correctamente.")
+    }
+}
+EOF
+
+swiftc -Onone -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
+    -I "$TEST_DIR" \
+    -framework AppKit -framework SwiftUI -framework IOKit -framework Network \
+    -parse-as-library \
+    "$TEST_DIR/MacPulseCore.o" \
+    "$TEST_DIR/TestMain.swift" \
+    -o "$TEST_DIR/MacPulseTestRunner"
+
+"$TEST_DIR/MacPulseTestRunner"

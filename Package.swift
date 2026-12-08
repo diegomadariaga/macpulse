@@ -1,0 +1,44 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "MacPulse",
+    platforms: [
+        .macOS(.v14)
+    ],
+    products: [
+        .library(
+            name: "MacPulseCore",
+            targets: ["MacPulseCore"]
+        ),
+        .executable(
+            name: "MacPulse",
+            targets: ["MacPulse"]
+        )
+    ],
+    targets: [
+        .target(
+            name: "MacPulseCore",
+            path: "Sources/MacPulseCore",
+            linkerSettings: [
+                .linkedFramework("IOKit"),
+                .linkedFramework("Network"),
+                .linkedFramework("AppKit")
+            ]
+        ),
+        .executableTarget(
+            name: "MacPulse",
+            dependencies: ["MacPulseCore"],
+            path: "Sources/MacPulse",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI")
+            ]
+        ),
+        .testTarget(
+            name: "MacPulseTests",
+            dependencies: ["MacPulseCore"],
+            path: "Tests/MacPulseTests"
+        )
+    ]
+)

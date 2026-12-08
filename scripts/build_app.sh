@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP_NAME="MacPulse"
+BUNDLE_ID="com.diegomadariaga.macpulse"
+VERSION="1.0.0"
+BUILD_DIR="$ROOT_DIR/build"
+APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
+DIRECT_DIR="$ROOT_DIR/.build/direct"
+INSTALL_TO_APPLICATIONS=false
+
+for arg in "$@"; do
+    case "$arg" in
+        --install)
+            INSTALL_TO_APPLICATIONS=true
+            ;;
+        *)
+            echo "Uso: $0 [--install]"
+            exit 1
+            ;;
+    esac
+done
+
+echo "→ Compilando $APP_NAME en modo release (Apple Silicon, Swift 6)..."
+cd "$ROOT_DIR"
+
+BIN_PATH=""
+if swift build -c release >/dev/null 2>&1; then
+    BIN_PATH="$ROOT_DIR/.build/release/$APP_NAME"
+else
+    echo "  (Usando compilación directa con swiftc para CommandLineTools)"
+    rm -rf "$DIRECT_DIR"
+    mkdir -p "$DIRECT_DIR"
+    SDK="$(xcrun --show-sdk-path)"
+    CORE_FILES=()
+    while IFS= read -r f; do CORE_FILES+=("$f"); done < <(find Sources/MacPulseCore -name '*.swift' | sort)
+    APP_FILES=()
+    while IFS= read -r f; do APP_FILES+=("$f"); done < <(find Sources/MacPulse -name '*.swift' | sort)
+
+    swiftc -O -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
+        -framework AppKit -framework SwiftUI -framework IOKit -framework Network \
+        -emit-module -emit-object -parse-as-library \
+        -module-name MacPulseCore \
+        -emit-module-path "$DIRECT_DIR/MacPulseCore.swiftmodule" \
+        -o "$DIRECT_DIR/MacPulseCore.o" \
+        "${CORE_FILES[@]}"
+
+    swiftc -O -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
+        -I "$DIRECT_DIR" \
+        -framework AppKit -framework SwiftUI -framework IOKit -framework Network \
+        -parse-as-library \
+        "$DIRECT_DIR/MacPulseCore.o" \
+        "${APP_FILES[@]}" \
+        -o "$DIRECT_DIR/$APP_NAME"
+
+    BIN_PATH="$DIRECT_DIR/$APP_NAME"
+fi
+
+if [[ ! -f "$BIN_PATH" ]]; then
+    echo "Error: no se encontró el binario en $BIN_PATH"
+    exit 1
+fi
+
+echo "→ Creando bundle $APP_BUNDLE..."
+rm -rf "$APP_BUNDLE"
+mkdir -p "$APP_BUNDLE/Contents/MacOS"
+mkdir -p "$APP_BUNDLE/Contents/Resources"
+
+cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+
+cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>es</string>
+    <key>CFBundleExecutable</key>
+    <string>${APP_NAME}</string>
+    <key>CFBundleIdentifier</key>
+    <string>${BUNDLE_ID}</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>${APP_NAME}</string>
+    <key>CFBundleDisplayName</key>
+    <string>${APP_NAME}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <key>NSSupportsAutomaticTermination</key>
+    <false/>
+</dict>
+</plist>
+EOF
+
+# Firma ad-hoc local para que macOS reconozca el bundle sin errores de código
+codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+
+echo "✓ Bundle generado en: $APP_BUNDLE"
+
+if [[ "$INSTALL_TO_APPLICATIONS" == "true" ]]; then
+    echo "→ Instalando en /Applications/$APP_NAME.app..."
+    rm -rf "/Applications/$APP_NAME.app"
+    cp -R "$APP_BUNDLE" "/Applications/$APP_NAME.app"
+    echo "✓ Instalado en /Applications/$APP_NAME.app"
+fi

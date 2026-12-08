@@ -1,0 +1,344 @@
+import Foundation
+
+public struct RingBuffer<Element: Sendable>: Sendable {
+    public let capacity: Int
+    private var storage: [Element] = []
+
+    public init(capacity: Int = 60) {
+        self.capacity = max(1, capacity)
+        self.storage.reserveCapacity(self.capacity)
+    }
+
+    public mutating func append(_ element: Element) {
+        if storage.count >= capacity {
+            storage.removeFirst(storage.count - capacity + 1)
+        }
+        storage.append(element)
+    }
+
+    public var elements: [Element] {
+        storage
+    }
+
+    public var latest: Element? {
+        storage.last
+    }
+
+    public var isEmpty: Bool {
+        storage.isEmpty
+    }
+
+    public mutating func removeAll() {
+        storage.removeAll(keepingCapacity: true)
+    }
+}
+
+public struct NetworkInterfaceSnapshot: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let displayName: String
+    public let ipAddress: String?
+    public let downloadBytesPerSec: Double
+    public let uploadBytesPerSec: Double
+    public let sessionDownloadBytes: UInt64
+    public let sessionUploadBytes: UInt64
+    public let isActive: Bool
+
+    public init(
+        name: String,
+        displayName: String,
+        ipAddress: String?,
+        downloadBytesPerSec: Double,
+        uploadBytesPerSec: Double,
+        sessionDownloadBytes: UInt64,
+        sessionUploadBytes: UInt64,
+        isActive: Bool
+    ) {
+        self.id = name
+        self.name = name
+        self.displayName = displayName
+        self.ipAddress = ipAddress
+        self.downloadBytesPerSec = downloadBytesPerSec
+        self.uploadBytesPerSec = uploadBytesPerSec
+        self.sessionDownloadBytes = sessionDownloadBytes
+        self.sessionUploadBytes = sessionUploadBytes
+        self.isActive = isActive
+    }
+}
+
+public struct NetworkMetrics: Sendable, Equatable {
+    public let downloadBytesPerSec: Double
+    public let uploadBytesPerSec: Double
+    public let sessionDownloadBytes: UInt64
+    public let sessionUploadBytes: UInt64
+    public let primaryInterfaceName: String
+    public let primaryInterfaceDisplayName: String
+    public let localIPAddress: String?
+    public let interfaces: [NetworkInterfaceSnapshot]
+
+    public static let empty = NetworkMetrics(
+        downloadBytesPerSec: 0,
+        uploadBytesPerSec: 0,
+        sessionDownloadBytes: 0,
+        sessionUploadBytes: 0,
+        primaryInterfaceName: "—",
+        primaryInterfaceDisplayName: "Sin red",
+        localIPAddress: nil,
+        interfaces: []
+    )
+
+    public init(
+        downloadBytesPerSec: Double,
+        uploadBytesPerSec: Double,
+        sessionDownloadBytes: UInt64,
+        sessionUploadBytes: UInt64,
+        primaryInterfaceName: String,
+        primaryInterfaceDisplayName: String,
+        localIPAddress: String?,
+        interfaces: [NetworkInterfaceSnapshot]
+    ) {
+        self.downloadBytesPerSec = downloadBytesPerSec
+        self.uploadBytesPerSec = uploadBytesPerSec
+        self.sessionDownloadBytes = sessionDownloadBytes
+        self.sessionUploadBytes = sessionUploadBytes
+        self.primaryInterfaceName = primaryInterfaceName
+        self.primaryInterfaceDisplayName = primaryInterfaceDisplayName
+        self.localIPAddress = localIPAddress
+        self.interfaces = interfaces
+    }
+}
+
+public enum CoreKind: String, Sendable, Equatable {
+    case performance = "P-core"
+    case efficiency = "E-core"
+    case standard = "Núcleo"
+}
+
+public struct CPUCoreUsage: Identifiable, Sendable, Equatable {
+    public let id: Int
+    public let kind: CoreKind
+    public let usage: Double
+
+    public init(id: Int, kind: CoreKind, usage: Double) {
+        self.id = id
+        self.kind = kind
+        self.usage = usage
+    }
+}
+
+public struct CPUMetrics: Sendable, Equatable {
+    public let totalUsage: Double
+    public let userUsage: Double
+    public let systemUsage: Double
+    public let idleUsage: Double
+    public let cores: [CPUCoreUsage]
+    public let performanceCoreCount: Int
+    public let efficiencyCoreCount: Int
+
+    public static let empty = CPUMetrics(
+        totalUsage: 0,
+        userUsage: 0,
+        systemUsage: 0,
+        idleUsage: 100,
+        cores: [],
+        performanceCoreCount: 0,
+        efficiencyCoreCount: 0
+    )
+
+    public init(
+        totalUsage: Double,
+        userUsage: Double,
+        systemUsage: Double,
+        idleUsage: Double,
+        cores: [CPUCoreUsage],
+        performanceCoreCount: Int,
+        efficiencyCoreCount: Int
+    ) {
+        self.totalUsage = totalUsage
+        self.userUsage = userUsage
+        self.systemUsage = systemUsage
+        self.idleUsage = idleUsage
+        self.cores = cores
+        self.performanceCoreCount = performanceCoreCount
+        self.efficiencyCoreCount = efficiencyCoreCount
+    }
+}
+
+public struct GPUMetrics: Sendable, Equatable {
+    public let isAvailable: Bool
+    public let modelName: String
+    public let deviceUtilization: Double
+    public let rendererUtilization: Double
+    public let tilerUtilization: Double
+    public let inUseMemoryBytes: UInt64
+    public let allocatedMemoryBytes: UInt64
+
+    public static let empty = GPUMetrics(
+        isAvailable: false,
+        modelName: "Apple GPU",
+        deviceUtilization: 0,
+        rendererUtilization: 0,
+        tilerUtilization: 0,
+        inUseMemoryBytes: 0,
+        allocatedMemoryBytes: 0
+    )
+
+    public init(
+        isAvailable: Bool,
+        modelName: String,
+        deviceUtilization: Double,
+        rendererUtilization: Double,
+        tilerUtilization: Double,
+        inUseMemoryBytes: UInt64,
+        allocatedMemoryBytes: UInt64
+    ) {
+        self.isAvailable = isAvailable
+        self.modelName = modelName
+        self.deviceUtilization = deviceUtilization
+        self.rendererUtilization = rendererUtilization
+        self.tilerUtilization = tilerUtilization
+        self.inUseMemoryBytes = inUseMemoryBytes
+        self.allocatedMemoryBytes = allocatedMemoryBytes
+    }
+}
+
+public enum MemoryPressureLevel: String, Sendable, Equatable {
+    case normal = "Normal"
+    case warning = "Advertencia"
+    case critical = "Crítica"
+}
+
+public struct MemoryMetrics: Sendable, Equatable {
+    public let totalBytes: UInt64
+    public let usedBytes: UInt64
+    public let appBytes: UInt64
+    public let wiredBytes: UInt64
+    public let compressedBytes: UInt64
+    public let freeBytes: UInt64
+    public let swapUsedBytes: UInt64
+    public let swapTotalBytes: UInt64
+    public let pressure: MemoryPressureLevel
+
+    public var usagePercent: Double {
+        guard totalBytes > 0 else { return 0 }
+        return min(100, max(0, (Double(usedBytes) / Double(totalBytes)) * 100.0))
+    }
+
+    public static let empty = MemoryMetrics(
+        totalBytes: 0,
+        usedBytes: 0,
+        appBytes: 0,
+        wiredBytes: 0,
+        compressedBytes: 0,
+        freeBytes: 0,
+        swapUsedBytes: 0,
+        swapTotalBytes: 0,
+        pressure: .normal
+    )
+
+    public init(
+        totalBytes: UInt64,
+        usedBytes: UInt64,
+        appBytes: UInt64,
+        wiredBytes: UInt64,
+        compressedBytes: UInt64,
+        freeBytes: UInt64,
+        swapUsedBytes: UInt64,
+        swapTotalBytes: UInt64,
+        pressure: MemoryPressureLevel
+    ) {
+        self.totalBytes = totalBytes
+        self.usedBytes = usedBytes
+        self.appBytes = appBytes
+        self.wiredBytes = wiredBytes
+        self.compressedBytes = compressedBytes
+        self.freeBytes = freeBytes
+        self.swapUsedBytes = swapUsedBytes
+        self.swapTotalBytes = swapTotalBytes
+        self.pressure = pressure
+    }
+}
+
+public struct ProcessSample: Identifiable, Sendable, Equatable {
+    public let id: Int32
+    public let pid: Int32
+    public let name: String
+    public let path: String?
+    public let cpuPercent: Double
+    public let memoryBytes: UInt64
+
+    public init(pid: Int32, name: String, path: String?, cpuPercent: Double, memoryBytes: UInt64) {
+        self.id = pid
+        self.pid = pid
+        self.name = name
+        self.path = path
+        self.cpuPercent = cpuPercent
+        self.memoryBytes = memoryBytes
+    }
+}
+
+public struct VolumeSnapshot: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let mountPath: String
+    public let totalBytes: UInt64
+    public let availableBytes: UInt64
+    public let strictFreeBytes: UInt64
+    public let purgeableBytes: UInt64
+    public let usedBytes: UInt64
+    public let isInternal: Bool
+    public let isRemovable: Bool
+    public let isRoot: Bool
+
+    public var usagePercent: Double {
+        guard totalBytes > 0 else { return 0 }
+        return min(100, max(0, (Double(usedBytes) / Double(totalBytes)) * 100.0))
+    }
+
+    public init(
+        name: String,
+        mountPath: String,
+        totalBytes: UInt64,
+        availableBytes: UInt64,
+        strictFreeBytes: UInt64,
+        purgeableBytes: UInt64,
+        usedBytes: UInt64,
+        isInternal: Bool,
+        isRemovable: Bool,
+        isRoot: Bool
+    ) {
+        self.id = mountPath
+        self.name = name
+        self.mountPath = mountPath
+        self.totalBytes = totalBytes
+        self.availableBytes = availableBytes
+        self.strictFreeBytes = strictFreeBytes
+        self.purgeableBytes = purgeableBytes
+        self.usedBytes = usedBytes
+        self.isInternal = isInternal
+        self.isRemovable = isRemovable
+        self.isRoot = isRoot
+    }
+}
+
+public struct StorageMetrics: Sendable, Equatable {
+    public let volumes: [VolumeSnapshot]
+    public let readBytesPerSec: Double
+    public let writeBytesPerSec: Double
+
+    public var rootVolume: VolumeSnapshot? {
+        volumes.first(where: { $0.isRoot }) ?? volumes.first
+    }
+
+    public static let empty = StorageMetrics(
+        volumes: [],
+        readBytesPerSec: 0,
+        writeBytesPerSec: 0
+    )
+
+    public init(volumes: [VolumeSnapshot], readBytesPerSec: Double, writeBytesPerSec: Double) {
+        self.volumes = volumes
+        self.readBytesPerSec = readBytesPerSec
+        self.writeBytesPerSec = writeBytesPerSec
+    }
+}
