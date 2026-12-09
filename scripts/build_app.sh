@@ -4,19 +4,28 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="MacPulse"
 BUNDLE_ID="com.diegomadariaga.macpulse"
-VERSION="1.0.0"
+VERSION="${VERSION:-1.0.0}"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 DIRECT_DIR="$ROOT_DIR/.build/direct"
 INSTALL_TO_APPLICATIONS=false
 
-for arg in "$@"; do
-    case "$arg" in
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --install)
             INSTALL_TO_APPLICATIONS=true
+            shift
+            ;;
+        --version)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --version requiere un valor (ej. 1.0.0)"
+                exit 1
+            fi
+            VERSION="$2"
+            shift 2
             ;;
         *)
-            echo "Uso: $0 [--install]"
+            echo "Uso: $0 [--install] [--version X.Y.Z]"
             exit 1
             ;;
     esac
