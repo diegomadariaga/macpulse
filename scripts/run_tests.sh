@@ -67,9 +67,13 @@ struct MacPulseTestRunner {
         // 4. GPU
         let gpuMon = GPUMonitor()
         let gpu = gpuMon.sample()
-        assertTrue(gpu.isAvailable, "GPU IOAccelerator available")
-        assertTrue(gpu.deviceUtilization >= 0 && gpu.deviceUtilization <= 100, "GPU util range")
-        print("✓ GPUMonitor: \(gpu.modelName) — \(Formatting.percent(gpu.deviceUtilization, decimals: 1)) (VRAM en uso: \(Formatting.memoryBytes(gpu.inUseMemoryBytes)))")
+        if ProcessInfo.processInfo.environment["CI"] != nil && !gpu.isAvailable {
+            print("↷ GPUMonitor: omitido en runner CI virtualizado (sin IOAccelerator)")
+        } else {
+            assertTrue(gpu.isAvailable, "GPU IOAccelerator available")
+            assertTrue(gpu.deviceUtilization >= 0 && gpu.deviceUtilization <= 100, "GPU util range")
+            print("✓ GPUMonitor: \(gpu.modelName) — \(Formatting.percent(gpu.deviceUtilization, decimals: 1)) (VRAM en uso: \(Formatting.memoryBytes(gpu.inUseMemoryBytes)))")
+        }
 
         // 5. Memory
         let memMon = MemoryMonitor()
