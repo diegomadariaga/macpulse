@@ -51,6 +51,11 @@ struct SettingsPopoverView: View {
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+                .padding(.vertical, 2)
+
+            UpdatesSettingsSection(updater: appState.updater)
         }
         .padding(11)
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -58,5 +63,84 @@ struct SettingsPopoverView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         )
+    }
+}
+
+private struct UpdatesSettingsSection: View {
+    @Bindable var updater: UpdateController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Actualizaciones")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 6) {
+                Toggle("Buscar actualizaciones al abrir", isOn: $updater.checkForUpdatesOnLaunch)
+                Toggle("Actualizar automáticamente", isOn: $updater.autoUpdateEnabled)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .font(.callout)
+
+            Text(
+                updater.autoUpdateEnabled
+                    ? "Si hay una nueva versión, MacPulse la descargará, verificará su integridad y se reiniciará sola."
+                    : "Al abrir MacPulse te avisará si hay una versión nueva para que decidas si actualizar."
+            )
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Versión actual: v\(updater.currentVersionString)")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Text(statusSubtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+
+                if let release = updater.availableRelease, !updater.isBusy {
+                    Button("Actualizar a \(release.tagName)") {
+                        updater.installUpdate(release)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                } else {
+                    Button(updater.isBusy ? "Buscando…" : "Buscar ahora") {
+                        updater.checkForUpdates(userInitiated: true)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(updater.isBusy)
+                }
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private var statusSubtitle: String {
+        switch updater.status {
+        case .idle:
+            return "Aún no comprobado en esta sesión"
+        case .checking:
+            return "Comprobando en GitHub Releases…"
+        case .upToDate:
+            return "Tienes la última versión disponible"
+        case .available(let release):
+            return "Disponible \(release.tagName)"
+        case .downloading(let release, let progress):
+            return "Descargando \(release.tagName) (\(Int((progress * 100).rounded()))%)"
+        case .verifying:
+            return "Verificando SHA-256…"
+        case .installing:
+            return "Instalando y reiniciando…"
+        case .error:
+            return "Error al comprobar o instalar"
+        }
     }
 }

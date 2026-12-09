@@ -116,6 +116,9 @@ public final class AppState {
     public var scanResult: DiskScanResult?
     public var scanError: String?
 
+    // MARK: - Actualizaciones
+    public let updater = UpdateController()
+
     // MARK: - Callback para actualizar el NSStatusItem sin polling extra
     public var onMenuBarNeedsUpdate: (() -> Void)?
 

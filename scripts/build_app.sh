@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="MacPulse"
 BUNDLE_ID="com.diegomadariaga.macpulse"
 VERSION="${VERSION:-1.0.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-}"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 DIRECT_DIR="$ROOT_DIR/.build/direct"
@@ -24,8 +25,16 @@ while [[ $# -gt 0 ]]; do
             VERSION="$2"
             shift 2
             ;;
+        --build-number)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --build-number requiere un valor numérico"
+                exit 1
+            fi
+            BUILD_NUMBER="$2"
+            shift 2
+            ;;
         *)
-            echo "Uso: $0 [--install] [--version X.Y.Z]"
+            echo "Uso: $0 [--install] [--version X.Y.Z] [--build-number N]"
             exit 1
             ;;
     esac
@@ -82,6 +91,17 @@ if [[ -f "$ROOT_DIR/Sources/MacPulse/Resources/PrivacyInfo.xcprivacy" ]]; then
     cp "$ROOT_DIR/Sources/MacPulse/Resources/PrivacyInfo.xcprivacy" "$APP_BUNDLE/Contents/Resources/PrivacyInfo.xcprivacy"
 fi
 
+# Derivar CFBundleVersion numérico creciente a partir de SemVer si no se especificó
+if [[ -z "$BUILD_NUMBER" ]]; then
+    BASE_VER="${VERSION%%[-+]*}"
+    IFS='.' read -r V_MAJ V_MIN V_PAT <<< "$BASE_VER"
+    if [[ "${V_MAJ:-}" =~ ^[0-9]+$ && "${V_MIN:-}" =~ ^[0-9]+$ && "${V_PAT:-}" =~ ^[0-9]+$ ]]; then
+        BUILD_NUMBER="$((10#$V_MAJ * 10000 + 10#$V_MIN * 100 + 10#$V_PAT))"
+    else
+        BUILD_NUMBER="1"
+    fi
+fi
+
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -104,7 +124,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
     <key>LSMinimumSystemVersion</key>
