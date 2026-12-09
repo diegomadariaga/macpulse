@@ -21,6 +21,32 @@ struct SettingsPopoverView: View {
             .controlSize(.mini)
             .font(.callout)
 
+            Divider()
+                .padding(.vertical, 2)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("Refresco de red")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("", selection: $appState.networkRefreshInterval) {
+                        Text("1 s").tag(1)
+                        Text("2 s").tag(2)
+                        Text("3 s").tag(3)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 132)
+                }
+
+                Text("Promedio móvil de 3 s y filtro de ruido (< 1 KB/s) en los números; el gráfico sigue en tiempo real.")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Text("Con el popover y la ventana cerrados, MacPulse solo muestrea las métricas activas arriba para ahorrar batería.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)

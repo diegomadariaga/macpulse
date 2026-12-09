@@ -29,8 +29,8 @@ struct NetworkTabView: View {
                 trailingText: appState.network.primaryInterfaceDisplayName
             ) {
                 HStack(spacing: 24) {
-                    statBlock(label: "Bajada", value: Formatting.speed(appState.network.downloadBytesPerSec), color: .blue)
-                    statBlock(label: "Subida", value: Formatting.speed(appState.network.uploadBytesPerSec), color: .green)
+                    statBlock(label: "Bajada", value: Formatting.speed(appState.networkDisplayDownloadBytesPerSec), color: .blue)
+                    statBlock(label: "Subida", value: Formatting.speed(appState.networkDisplayUploadBytesPerSec), color: .green)
                     Divider().frame(height: 32)
                     statBlock(label: "Bajado (sesión)", value: Formatting.bytes(appState.network.sessionDownloadBytes), color: .primary)
                     statBlock(label: "Subido (sesión)", value: Formatting.bytes(appState.network.sessionUploadBytes), color: .primary)
