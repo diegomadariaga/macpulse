@@ -41,10 +41,19 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             self?.updateStatusItemAppearance()
         }
 
+        appState.updater.onPromptUserForUpdate = { [weak self] release in
+            self?.presentUpdatePrompt(for: release)
+        }
+        appState.updater.onRequestAppTermination = {
+            NSApplication.shared.terminate(nil)
+        }
+
         appState.start()
+        appState.updater.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        appState.updater.stop()
         appState.stop()
     }
 
@@ -175,6 +184,39 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             appState.needsProcessSampling = false
             closedWindow.contentViewController = nil
             detailWindow = nil
+        }
+    }
+
+    private func presentUpdatePrompt(for release: UpdateRelease) {
+        NSApplication.shared.activate(ignoringOtherApps: true)
+
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Nueva versión de MacPulse disponible (\(release.tagName))"
+
+        var info = "Tienes instalada la versión v\(appState.updater.currentVersionString) y ya está disponible \(release.tagName).\n\n¿Quieres descargarla e instalarla ahora? MacPulse se reiniciará automáticamente al finalizar."
+        let trimmedNotes = release.notes
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedNotes.isEmpty {
+            let preview = String(trimmedNotes.prefix(320))
+            let suffix = trimmedNotes.count > 320 ? "…" : ""
+            info += "\n\nNovedades:\n\(preview)\(suffix)"
+        }
+        alert.informativeText = info
+
+        alert.addButton(withTitle: "Actualizar ahora")
+        alert.addButton(withTitle: "Más tarde")
+        alert.addButton(withTitle: "Omitir esta versión")
+
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            appState.updater.installUpdate(release)
+        case .alertThirdButtonReturn:
+            appState.updater.skipVersion(release)
+        default:
+            break
         }
     }
 }

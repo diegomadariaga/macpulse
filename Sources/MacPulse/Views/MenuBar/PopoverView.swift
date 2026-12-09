@@ -55,13 +55,21 @@ struct PopoverView: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(uiState.showSettings ? Color.accentColor : Color.secondary)
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(uiState.showSettings ? Color.accentColor : Color.secondary)
+                        if appState.updater.availableRelease != nil {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 5, height: 5)
+                                .offset(x: 2, y: -2)
+                        }
+                    }
                 }
                 .buttonStyle(.borderless)
-                .help("Configurar barra de menú")
-                .accessibilityLabel("Configurar barra de menú")
+                .help("Configurar MacPulse")
+                .accessibilityLabel("Configurar MacPulse")
 
                 Button {
                     onOpenDetail(.overview)
@@ -78,6 +86,8 @@ struct PopoverView: View {
                 SettingsPopoverView(appState: appState)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
+
+            PopoverUpdateBanner(updater: appState.updater)
 
             // Tarjetas aisladas para invalidación granular por métrica cuando el popover está abierto
             PopoverNetworkCard(appState: appState, onTap: { onOpenDetail(.network) })
@@ -105,6 +115,125 @@ struct PopoverView: View {
         .padding(14)
         .frame(width: 400)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct PopoverUpdateBanner: View {
+    let updater: UpdateController
+
+    var body: some View {
+        switch updater.status {
+        case .available(let release):
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Nueva versión \(release.tagName)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("Instalada: v\(updater.currentVersionString)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Button("Actualizar") {
+                    updater.installUpdate(release)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 1)
+            )
+
+        case .downloading(let release, let progress):
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("Descargando \(release.tagName)…")
+                        .font(.system(size: 11, weight: .medium))
+                    Spacer()
+                    Text("\(Int((progress * 100).rounded()))%")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                ProgressView(value: progress, total: 1.0)
+                    .progressViewStyle(.linear)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+        case .verifying(let release):
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Verificando integridad de \(release.tagName)…")
+                    .font(.system(size: 11, weight: .medium))
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+        case .installing(let release):
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Instalando \(release.tagName) y reiniciando…")
+                    .font(.system(size: 11, weight: .medium))
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+        case .error(let message):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.orange)
+                    Text(message)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button {
+                        updater.dismissError()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                }
+                HStack {
+                    Spacer()
+                    Button("Abrir en GitHub") {
+                        let url = updater.availableRelease?.htmlURL ?? updater.releasesWebURL
+                        NSWorkspace.shared.open(url)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(Color.orange.opacity(0.25), lineWidth: 1)
+            )
+
+        case .idle, .checking, .upToDate:
+            EmptyView()
+        }
     }
 }
 

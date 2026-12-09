@@ -100,6 +100,7 @@ jobs:
           set -euo pipefail
 
           SHA256="$(awk '{print $1}' dist/MacPulse.dmg.sha256)"
+          ZIP_SHA256="$(awk '{print $1}' dist/MacPulse.zip.sha256)"
 
           cat > /tmp/release-notes.md <<EOF
           ## Installation
@@ -112,15 +113,18 @@ jobs:
           xattr -cr /Applications/MacPulse.app
           \`\`\`
 
-          ### Checksum (SHA-256)
+          ### Checksums (SHA-256)
           \`\`\`
           ${SHA256}  MacPulse.dmg
+          ${ZIP_SHA256}  MacPulse.zip
           \`\`\`
           EOF
 
           gh release create "$TAG" \
             dist/MacPulse.dmg \
             dist/MacPulse.dmg.sha256 \
+            dist/MacPulse.zip \
+            dist/MacPulse.zip.sha256 \
             --target "$GITHUB_SHA" \
             --title "MacPulse ${TAG}" \
             --notes-file /tmp/release-notes.md \

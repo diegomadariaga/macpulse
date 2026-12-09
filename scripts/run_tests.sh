@@ -139,6 +139,33 @@ struct MacPulseTestRunner {
         assertTrue((freed ?? 0) >= 128 * 1024, "Scanner removeNode")
         print("✓ DiskScanner: escaneo y actualización tras borrado OK")
 
+        // 10. Updates (SemVer, Release JSON, SHA-256, Install Target)
+        assertTrue(SemVer("v1.2.3") == SemVer(major: 1, minor: 2, patch: 3), "SemVer v-prefix")
+        assertTrue(SemVer("1.2.0-beta.1")! < SemVer("1.2.0")!, "SemVer prerelease order")
+        assertTrue(SemVer("1.0.9")! < SemVer("1.1.0")!, "SemVer minor bump")
+        let sampleReleaseJSON = """
+        {
+          "tag_name": "v1.3.0",
+          "name": "MacPulse v1.3.0",
+          "body": "Notas",
+          "html_url": "https://github.com/diegomadariaga/macpulse/releases/tag/v1.3.0",
+          "draft": false,
+          "assets": [
+            { "name": "MacPulse.dmg", "browser_download_url": "https://example.com/MacPulse.dmg" },
+            { "name": "MacPulse.zip", "browser_download_url": "https://example.com/MacPulse.zip" },
+            { "name": "MacPulse.zip.sha256", "browser_download_url": "https://example.com/MacPulse.zip.sha256" }
+          ]
+        }
+        """
+        let parsedRelease = try UpdateService.parseGitHubReleaseJSON(Data(sampleReleaseJSON.utf8))
+        assertTrue(parsedRelease.assetKind == .zip && parsedRelease.version == SemVer("1.3.0"), "Release JSON prefers zip")
+        let sha = String(repeating: "a", count: 64)
+        assertTrue(UpdateService.parseSHA256Text("\(sha)  MacPulse.zip\n") == sha, "SHA-256 parse")
+        if case .success = UpdateService.validateInstallTarget(bundleURL: URL(fileURLWithPath: "/tmp/MacPulse")) {
+            assertTrue(false, "Non-.app should be rejected")
+        }
+        print("✓ UpdateTests: SemVer, GitHub Release JSON, SHA-256 y validación OK")
+
         print("\n✅ Todas las pruebas pasaron correctamente.")
     }
 }

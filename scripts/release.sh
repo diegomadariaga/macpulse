@@ -8,6 +8,9 @@ BUILD_DIR="$ROOT_DIR/build"
 DMG_NAME="${APP_NAME}.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
 SHA_PATH="${DMG_PATH}.sha256"
+ZIP_NAME="${APP_NAME}.zip"
+ZIP_PATH="$DIST_DIR/$ZIP_NAME"
+ZIP_SHA_PATH="${ZIP_PATH}.sha256"
 
 DRY_RUN=false
 SKIP_TESTS=false
@@ -119,9 +122,9 @@ if [[ ! -d "$APP_BUNDLE" ]]; then
     exit 1
 fi
 
-echo "==> Empaquetando ${DMG_NAME}..."
+echo "==> Empaquetando ${DMG_NAME} y ${ZIP_NAME}..."
 mkdir -p "$DIST_DIR"
-rm -f "$DMG_PATH" "$SHA_PATH"
+rm -f "$DMG_PATH" "$SHA_PATH" "$ZIP_PATH" "$ZIP_SHA_PATH"
 
 STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/macpulse-dmg.XXXXXX")"
 trap 'rm -rf "$STAGING_DIR"' EXIT
@@ -139,8 +142,15 @@ hdiutil create \
 SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
 printf "%s  %s\n" "$SHA256" "$DMG_NAME" > "$SHA_PATH"
 
+# Empaquetar también .zip para auto-actualizaciones rápidas desde la app
+ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
+ZIP_SHA256="$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')"
+printf "%s  %s\n" "$ZIP_SHA256" "$ZIP_NAME" > "$ZIP_SHA_PATH"
+
 echo "✓ DMG generado: $DMG_PATH"
-echo "✓ SHA-256:      $SHA256"
+echo "✓ SHA-256 DMG:  $SHA256"
+echo "✓ ZIP generado: $ZIP_PATH"
+echo "✓ SHA-256 ZIP:  $ZIP_SHA256"
 
 if [[ "$DRY_RUN" == "true" ]]; then
     echo "==> Dry-run completado. No se crearon tags ni se publicó en GitHub."
@@ -165,14 +175,15 @@ cat > "$NOTES_FILE" <<EOF
 xattr -cr /Applications/${APP_NAME}.app
 \`\`\`
 
-### Checksum (SHA-256)
+### Checksums (SHA-256)
 \`\`\`
 ${SHA256}  ${DMG_NAME}
+${ZIP_SHA256}  ${ZIP_NAME}
 \`\`\`
 EOF
 
 echo "==> Publicando release ${TAG} en GitHub..."
-gh release create "$TAG" "$DMG_PATH" "$SHA_PATH" \
+gh release create "$TAG" "$DMG_PATH" "$SHA_PATH" "$ZIP_PATH" "$ZIP_SHA_PATH" \
     --title "${APP_NAME} ${TAG}" \
     --notes-file "$NOTES_FILE" \
     --generate-notes
