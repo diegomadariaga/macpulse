@@ -34,12 +34,17 @@ struct MetricCard<Content: View>: View {
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.primary)
-                Spacer()
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                Spacer(minLength: 6)
                 if let trailingText {
                     Text(trailingText)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .minimumScaleFactor(0.85)
                 }
                 if onTap != nil {
                     Image(systemName: "chevron.right")
@@ -82,6 +87,8 @@ struct PressureBadge: View {
             Text("Presión: \(pressure.rawValue)")
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 2.5)

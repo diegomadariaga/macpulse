@@ -33,7 +33,10 @@ struct OverviewTabView: View {
                                 .font(.title3.weight(.semibold))
                                 .foregroundStyle(.blue)
                                 .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
+                        .frame(minWidth: 115, alignment: .leading)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Subida")
                                 .font(.caption)
@@ -42,8 +45,10 @@ struct OverviewTabView: View {
                                 .font(.title3.weight(.semibold))
                                 .foregroundStyle(.green)
                                 .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
-                        Spacer()
+                        Spacer(minLength: 0)
                     }
 
                     SparklineView(
@@ -56,10 +61,16 @@ struct OverviewTabView: View {
                     )
                     .frame(height: 82)
 
-                    HStack {
+                    HStack(spacing: 8) {
                         Text(appState.network.localIPAddress.map { "IP: \($0)" } ?? "Sin IP")
-                        Spacer()
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
                         Text("Sesión ↓\(Formatting.bytes(appState.network.sessionDownloadBytes)) · ↑\(Formatting.bytes(appState.network.sessionUploadBytes))")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .layoutPriority(1)
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -106,12 +117,16 @@ struct OverviewTabView: View {
                     )
                     .frame(height: 82)
 
-                    HStack {
+                    HStack(spacing: 8) {
                         Text("Usuario \(Formatting.percent(appState.cpu.userUsage)) · Sistema \(Formatting.percent(appState.cpu.systemUsage))")
-                        Spacer()
-                        if appState.gpu.inUseMemoryBytes > 0 {
-                            Text("VRAM \(Formatting.memoryBytes(appState.gpu.inUseMemoryBytes))")
-                        }
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
+                        Text(appState.gpu.inUseMemoryBytes > 0
+                            ? "VRAM \(Formatting.memoryBytes(appState.gpu.inUseMemoryBytes))"
+                            : "VRAM —")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -126,11 +141,13 @@ struct OverviewTabView: View {
                     trailingText: Formatting.percent(appState.memory.usagePercent, decimals: 1),
                     onTap: { onSelectTab(.memory) }
                 ) {
-                    HStack {
+                    HStack(spacing: 8) {
                         Text("\(Formatting.memoryBytes(appState.memory.usedBytes)) / \(Formatting.memoryBytes(appState.memory.totalBytes))")
                             .font(.title3.weight(.semibold))
                             .monospacedDigit()
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
                         PressureBadge(pressure: appState.memory.pressure)
                     }
 
@@ -144,12 +161,18 @@ struct OverviewTabView: View {
                     )
                     .frame(height: 64)
 
-                    HStack {
+                    HStack(spacing: 8) {
                         Text("Apps \(Formatting.memoryBytes(appState.memory.appBytes))")
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
                         Text("Wired \(Formatting.memoryBytes(appState.memory.wiredBytes))")
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
                         Text("Swap \(Formatting.memoryBytes(appState.memory.swapUsedBytes))")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -164,21 +187,23 @@ struct OverviewTabView: View {
                     trailingText: "\(appState.storage.volumes.count) volumen(es)",
                     onTap: { onSelectTab(.storage) }
                 ) {
-                    if let root = appState.storage.rootVolume {
-                        HStack {
-                            Text("\(Formatting.diskBytes(root.availableBytes)) disponibles")
-                                .font(.title3.weight(.semibold))
-                                .monospacedDigit()
-                            Spacer()
-                            Text(Formatting.percent(root.usagePercent, decimals: 0))
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-
-                        ProgressView(value: root.usagePercent, total: 100)
-                            .tint(root.usagePercent > 88 ? .red : .orange)
+                    HStack(spacing: 8) {
+                        Text(appState.storage.rootVolume.map { "\(Formatting.diskBytes($0.availableBytes)) disponibles" } ?? "Cargando...")
+                            .font(.title3.weight(.semibold))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
+                        Text(appState.storage.rootVolume.map { Formatting.percent($0.usagePercent, decimals: 0) } ?? "—")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .lineLimit(1)
                     }
+
+                    let rootUsage = appState.storage.rootVolume?.usagePercent ?? 0
+                    ProgressView(value: rootUsage, total: 100)
+                        .tint(rootUsage > 88 ? .red : .orange)
 
                     SparklineView(
                         series: [
@@ -190,12 +215,16 @@ struct OverviewTabView: View {
                     )
                     .frame(height: 64)
 
-                    HStack {
+                    HStack(spacing: 8) {
                         Text("Lectura \(Formatting.speed(appState.storage.readBytesPerSec))")
                             .foregroundStyle(.blue)
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
                         Text("Escritura \(Formatting.speed(appState.storage.writeBytesPerSec))")
                             .foregroundStyle(.orange)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
