@@ -128,13 +128,20 @@ macpulse/
 
 ## Releasing (Maintainers)
 
-Requires [GitHub CLI (`gh`)](https://cli.github.com/) authenticated with push access:
+Releases are published **automatically on every merge to `main`** via [`.github/workflows/release.yml`](.github/workflows/release.yml) on an Apple Silicon runner (`macos-15`):
+
+- **First release**: starts at `v1.0.0`.
+- **Automatic SemVer bump** (based on Conventional Commits since the last tag):
+  - `BREAKING CHANGE:` or `type!:` → **major** (`v2.0.0`)
+  - `feat:` → **minor** (`v1.1.0`)
+  - Any other commit (`fix:`, `chore:`, etc.) → **patch** (`v1.0.1`)
+- You can also trigger a manual release with a custom version from **Actions → Release → Run workflow**, or package locally with `./scripts/release.sh`:
 
 ```bash
 # Test everything locally (tests + release build + DMG) without pushing
 ./scripts/release.sh 1.0.0 --dry-run
 
-# Tag v1.0.0, build MacPulse.dmg + SHA-256, and publish to GitHub Releases
+# Manual local release (requires authenticated `gh` CLI)
 ./scripts/release.sh 1.0.0
 ```
 

@@ -14,9 +14,12 @@ final class MonitorSmokeTests: XCTestCase {
         XCTAssertEqual(second.cores.count, first.cores.count)
     }
 
-    func testGPUMonitorReadsIOAccelerator() {
+    func testGPUMonitorReadsIOAccelerator() throws {
         let monitor = GPUMonitor()
         let metrics = monitor.sample()
+        if ProcessInfo.processInfo.environment["CI"] != nil && !metrics.isAvailable {
+            throw XCTSkip("IOAccelerator GPU counters are not exposed on virtualized CI runners")
+        }
         XCTAssertTrue(metrics.isAvailable)
         XCTAssertGreaterThanOrEqual(metrics.deviceUtilization, 0)
         XCTAssertLessThanOrEqual(metrics.deviceUtilization, 100)
