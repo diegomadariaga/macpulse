@@ -117,7 +117,7 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             if fitting.width > 0 && fitting.height > 0 {
                 let maxHeight = (NSScreen.main?.visibleFrame.height ?? 800) - 60
                 popover.contentSize = NSSize(
-                    width: max(380, fitting.width),
+                    width: max(400, fitting.width),
                     height: min(fitting.height, maxHeight)
                 )
             }

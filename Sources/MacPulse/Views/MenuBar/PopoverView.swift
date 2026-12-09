@@ -86,10 +86,11 @@ struct PopoverView: View {
             PopoverStorageCard(appState: appState, onTap: { onOpenDetail(.storage) })
 
             // Pie
-            HStack {
+            HStack(spacing: 8) {
                 Text("Haz clic en cualquier tarjeta para ver el detalle")
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
+                    .lineLimit(1)
                 Spacer()
                 Button("Salir") {
                     onQuit()
@@ -97,11 +98,12 @@ struct PopoverView: View {
                 .buttonStyle(.borderless)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
+                .fixedSize()
             }
             .padding(.top, 2)
         }
         .padding(14)
-        .frame(width: 380)
+        .frame(width: 400)
         .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -126,7 +128,11 @@ private struct PopoverNetworkCard: View {
                     Text(Formatting.speed(appState.network.downloadBytesPerSec))
                         .font(.system(size: 15, weight: .semibold))
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
+                .frame(minWidth: 110, alignment: .leading)
+
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 11, weight: .bold))
@@ -134,8 +140,10 @@ private struct PopoverNetworkCard: View {
                     Text(Formatting.speed(appState.network.uploadBytesPerSec))
                         .font(.system(size: 15, weight: .semibold))
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
-                Spacer()
+                Spacer(minLength: 0)
             }
 
             SparklineView(
@@ -147,14 +155,24 @@ private struct PopoverNetworkCard: View {
             )
             .frame(height: 36)
 
-            HStack {
-                if let ip = appState.network.localIPAddress {
-                    Text("IP: \(ip)")
-                } else {
-                    Text("Sin IP local")
+            HStack(spacing: 8) {
+                Group {
+                    if let ip = appState.network.localIPAddress {
+                        Text("IP: \(ip)")
+                    } else {
+                        Text("Sin IP local")
+                    }
                 }
-                Spacer()
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .minimumScaleFactor(0.85)
+
+                Spacer(minLength: 4)
+
                 Text("Sesión ↓\(Formatting.bytes(appState.network.sessionDownloadBytes)) · ↑\(Formatting.bytes(appState.network.sessionUploadBytes))")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .layoutPriority(1)
             }
             .font(.system(size: 10.5))
             .foregroundStyle(.secondary)
@@ -187,6 +205,8 @@ private struct PopoverComputeCard: View {
                         Text(Formatting.percent(appState.cpu.totalUsage, decimals: 1))
                             .font(.system(size: 13, weight: .semibold))
                             .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     SparklineView(
                         series: [SparklineSeries(values: appState.cpuHistory.elements, color: .indigo)],
@@ -206,6 +226,8 @@ private struct PopoverComputeCard: View {
                         Text(Formatting.percent(appState.gpu.deviceUtilization, decimals: 1))
                             .font(.system(size: 13, weight: .semibold))
                             .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     SparklineView(
                         series: [SparklineSeries(values: appState.gpuHistory.elements, color: .purple)],
@@ -215,16 +237,21 @@ private struct PopoverComputeCard: View {
                 }
             }
 
-            if appState.gpu.inUseMemoryBytes > 0 {
-                HStack {
-                    Text("VRAM en uso: \(Formatting.memoryBytes(appState.gpu.inUseMemoryBytes))")
-                    Spacer()
-                    Text("Usuario \(Formatting.percent(appState.cpu.userUsage)) · Sis. \(Formatting.percent(appState.cpu.systemUsage))")
-                }
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            HStack(spacing: 8) {
+                Text(appState.gpu.inUseMemoryBytes > 0
+                    ? "VRAM: \(Formatting.memoryBytes(appState.gpu.inUseMemoryBytes))"
+                    : "VRAM: —")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
+                Text("Usuario \(Formatting.percent(appState.cpu.userUsage)) · Sis. \(Formatting.percent(appState.cpu.systemUsage))")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .layoutPriority(1)
             }
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
         }
     }
 }
@@ -244,19 +271,17 @@ private struct PopoverMemoryCard: View {
             MemorySegmentedBar(memory: appState.memory)
                 .frame(height: 8)
 
-            HStack {
+            HStack(spacing: 8) {
                 PressureBadge(pressure: appState.memory.pressure)
-                Spacer()
-                if appState.memory.swapUsedBytes > 0 {
-                    Text("Swap: \(Formatting.memoryBytes(appState.memory.swapUsedBytes))")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                } else {
-                    Text("Swap: 0 B")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                }
+                Spacer(minLength: 4)
+                Text(appState.memory.swapUsedBytes > 0
+                    ? "Swap: \(Formatting.memoryBytes(appState.memory.swapUsedBytes))"
+                    : "Swap: 0 B")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
         }
     }
@@ -276,25 +301,31 @@ private struct PopoverStorageCard: View {
             },
             onTap: onTap
         ) {
-            if let root = appState.storage.rootVolume {
-                VStack(alignment: .leading, spacing: 5) {
-                    ProgressView(value: root.usagePercent, total: 100)
-                        .tint(root.usagePercent > 88 ? .red : .orange)
-                        .controlSize(.small)
+            VStack(alignment: .leading, spacing: 5) {
+                let usagePercent = appState.storage.rootVolume?.usagePercent ?? 0
+                ProgressView(value: usagePercent, total: 100)
+                    .tint(usagePercent > 88 ? .red : .orange)
+                    .controlSize(.small)
 
-                    HStack {
+                HStack(spacing: 8) {
+                    if let root = appState.storage.rootVolume {
                         Text("\(root.name): \(Formatting.diskBytes(root.usedBytes)) / \(Formatting.diskBytes(root.totalBytes))")
-                        Spacer()
-                        Text("L \(Formatting.compactSpeed(appState.storage.readBytesPerSec)) · E \(Formatting.compactSpeed(appState.storage.writeBytesPerSec))")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .minimumScaleFactor(0.85)
+                    } else {
+                        Text("Cargando volúmenes...")
+                            .lineLimit(1)
                     }
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+                    Spacer(minLength: 4)
+                    Text("L \(Formatting.compactSpeed(appState.storage.readBytesPerSec)) · E \(Formatting.compactSpeed(appState.storage.writeBytesPerSec))")
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
                 }
-            } else {
-                Text("Cargando volúmenes...")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
             }
         }
     }

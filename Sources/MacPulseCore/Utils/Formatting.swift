@@ -26,6 +26,9 @@ public enum Formatting {
             return kb >= 10 ? String(format: "%.0f KB/s", kb) : String(format: "%.1f KB/s", kb)
         } else if clamped < 1024 * 1024 * 1024 {
             let mb = clamped / (1024.0 * 1024.0)
+            if mb >= 100 {
+                return String(format: "%.0f MB/s", mb)
+            }
             return mb >= 10 ? String(format: "%.1f MB/s", mb) : String(format: "%.2f MB/s", mb)
         } else {
             let gb = clamped / (1024.0 * 1024.0 * 1024.0)
