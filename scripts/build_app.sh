@@ -90,6 +90,9 @@ chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 if [[ -f "$ROOT_DIR/Sources/MacPulse/Resources/PrivacyInfo.xcprivacy" ]]; then
     cp "$ROOT_DIR/Sources/MacPulse/Resources/PrivacyInfo.xcprivacy" "$APP_BUNDLE/Contents/Resources/PrivacyInfo.xcprivacy"
 fi
+if [[ -f "$ROOT_DIR/Sources/MacPulse/Resources/AppIcon.icns" ]]; then
+    cp "$ROOT_DIR/Sources/MacPulse/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+fi
 
 # Derivar CFBundleVersion numérico creciente a partir de SemVer si no se especificó
 if [[ -z "$BUILD_NUMBER" ]]; then
@@ -111,6 +114,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <string>es</string>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>${BUNDLE_ID}</string>
     <key>CFBundleInfoDictionaryVersion</key>
