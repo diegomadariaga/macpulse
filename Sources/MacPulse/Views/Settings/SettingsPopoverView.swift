@@ -55,6 +55,11 @@ struct SettingsPopoverView: View {
             Divider()
                 .padding(.vertical, 2)
 
+            LaunchAtLoginSettingsSection(launchAtLogin: appState.launchAtLogin)
+
+            Divider()
+                .padding(.vertical, 2)
+
             UpdatesSettingsSection(updater: appState.updater)
         }
         .padding(11)
@@ -63,6 +68,63 @@ struct SettingsPopoverView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         )
+    }
+}
+
+private struct LaunchAtLoginSettingsSection: View {
+    @Bindable var launchAtLogin: LaunchAtLoginController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Sistema")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Toggle(
+                "Iniciar al arrancar macOS",
+                isOn: Binding(
+                    get: { launchAtLogin.isEnabled },
+                    set: { launchAtLogin.setEnabled($0) }
+                )
+            )
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .font(.callout)
+            .disabled(!launchAtLogin.isAvailable)
+
+            if launchAtLogin.requiresApproval {
+                HStack(spacing: 8) {
+                    Text("Requiere aprobación en Ajustes del Sistema → Ítems de inicio.")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Abrir Ajustes") {
+                        launchAtLogin.openSystemSettings()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            } else if let errorMessage = launchAtLogin.errorMessage {
+                Text(errorMessage)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !launchAtLogin.isAvailable {
+                Text("Disponible al ejecutar MacPulse desde MacPulse.app (por ejemplo en /Applications).")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Abre MacPulse automáticamente en la barra de menú al iniciar sesión.")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onAppear {
+            launchAtLogin.refresh()
+        }
     }
 }
 

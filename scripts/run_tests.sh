@@ -20,7 +20,7 @@ CORE_FILES=()
 while IFS= read -r f; do CORE_FILES+=("$f"); done < <(find Sources/MacPulseCore -name '*.swift' | sort)
 
 swiftc -Onone -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
-    -framework AppKit -framework SwiftUI -framework IOKit -framework Network \
+    -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework ServiceManagement \
     -emit-module -emit-object -parse-as-library \
     -module-name MacPulseCore \
     -emit-module-path "$TEST_DIR/MacPulseCore.swiftmodule" \
@@ -166,6 +166,14 @@ struct MacPulseTestRunner {
         }
         print("✓ UpdateTests: SemVer, GitHub Release JSON, SHA-256 y validación OK")
 
+        // 11. LaunchAtLogin
+        let nonAppService = SystemLaunchAtLoginService(bundleURL: URL(fileURLWithPath: "/tmp/MacPulse"))
+        assertTrue(nonAppService.currentStatus == .unavailable, "Non-.app should be unavailable")
+        let launchController = await MainActor.run { LaunchAtLoginController(service: nonAppService) }
+        let isAvail = await MainActor.run { launchController.isAvailable }
+        assertTrue(!isAvail, "Non-.app controller should not be available")
+        print("✓ LaunchAtLoginTests: validación de bundle OK")
+
         print("\n✅ Todas las pruebas pasaron correctamente.")
     }
 }
@@ -173,7 +181,7 @@ EOF
 
 swiftc -Onone -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
     -I "$TEST_DIR" \
-    -framework AppKit -framework SwiftUI -framework IOKit -framework Network \
+    -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework ServiceManagement \
     -parse-as-library \
     "$TEST_DIR/MacPulseCore.o" \
     "$TEST_DIR/TestMain.swift" \

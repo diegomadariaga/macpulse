@@ -81,6 +81,7 @@ public final class AppState {
             guard isPopoverVisible != oldValue else { return }
             syncSamplingPlan()
             if isPopoverVisible {
+                launchAtLogin.refresh()
                 triggerImmediateSample(forceVolumeRefresh: true)
             }
         }
@@ -116,7 +117,8 @@ public final class AppState {
     public var scanResult: DiskScanResult?
     public var scanError: String?
 
-    // MARK: - Actualizaciones
+    // MARK: - Inicio automático y actualizaciones
+    public let launchAtLogin = LaunchAtLoginController()
     public let updater = UpdateController()
 
     // MARK: - Callback para actualizar el NSStatusItem sin polling extra
