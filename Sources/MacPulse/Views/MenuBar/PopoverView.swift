@@ -84,23 +84,40 @@ struct PopoverView: View {
 
             if uiState.showSettings {
                 SettingsPopoverView(appState: appState)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(.opacity)
+            } else {
+                PopoverUpdateBanner(updater: appState.updater)
+
+                // Tarjetas aisladas para invalidación granular por métrica cuando el popover está abierto
+                PopoverNetworkCard(appState: appState, onTap: { onOpenDetail(.network) })
+                PopoverComputeCard(appState: appState, onTap: { onOpenDetail(.compute) })
+                PopoverMemoryCard(appState: appState, onTap: { onOpenDetail(.memory) })
+                PopoverStorageCard(appState: appState, onTap: { onOpenDetail(.storage) })
             }
-
-            PopoverUpdateBanner(updater: appState.updater)
-
-            // Tarjetas aisladas para invalidación granular por métrica cuando el popover está abierto
-            PopoverNetworkCard(appState: appState, onTap: { onOpenDetail(.network) })
-            PopoverComputeCard(appState: appState, onTap: { onOpenDetail(.compute) })
-            PopoverMemoryCard(appState: appState, onTap: { onOpenDetail(.memory) })
-            PopoverStorageCard(appState: appState, onTap: { onOpenDetail(.storage) })
 
             // Pie
             HStack(spacing: 8) {
-                Text("Haz clic en cualquier tarjeta para ver el detalle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
+                if uiState.showSettings {
+                    Button {
+                        if reduceMotion {
+                            uiState.showSettings = false
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                uiState.showSettings = false
+                            }
+                        }
+                    } label: {
+                        Label("Volver a métricas", systemImage: "chevron.left")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                } else {
+                    Text("Haz clic en cualquier tarjeta para ver el detalle")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
                 Spacer()
                 Button("Salir") {
                     onQuit()

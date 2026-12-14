@@ -5,9 +5,6 @@ private final class MockLaunchAtLoginService: LaunchAtLoginService, @unchecked S
     var status: LaunchAtLoginStatus
     var registerError: Error?
     var unregisterError: Error?
-    var statusAfterRegister: LaunchAtLoginStatus?
-    var statusAfterUnregister: LaunchAtLoginStatus?
-    var openedSettingsCount = 0
 
     init(status: LaunchAtLoginStatus = .notRegistered) {
         self.status = status
@@ -16,31 +13,17 @@ private final class MockLaunchAtLoginService: LaunchAtLoginService, @unchecked S
     var currentStatus: LaunchAtLoginStatus { status }
 
     func register() throws {
-        if let next = statusAfterRegister {
-            status = next
-        }
         if let registerError {
             throw registerError
         }
-        if statusAfterRegister == nil {
-            status = .enabled
-        }
+        status = .enabled
     }
 
     func unregister() throws {
-        if let next = statusAfterUnregister {
-            status = next
-        }
         if let unregisterError {
             throw unregisterError
         }
-        if statusAfterUnregister == nil {
-            status = .notRegistered
-        }
-    }
-
-    func openSystemSettings() {
-        openedSettingsCount += 1
+        status = .notRegistered
     }
 }
 
@@ -66,24 +49,6 @@ final class LaunchAtLoginTests: XCTestCase {
     }
 
     @MainActor
-    func testRequiresApprovalSuppressesErrorOnEnable() {
-        let mock = MockLaunchAtLoginService(status: .notRegistered)
-        mock.statusAfterRegister = .requiresApproval
-        mock.registerError = NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "Operation not permitted"])
-
-        let controller = LaunchAtLoginController(service: mock)
-        controller.setEnabled(true)
-
-        XCTAssertEqual(controller.status, .requiresApproval)
-        XCTAssertTrue(controller.isEnabled)
-        XCTAssertTrue(controller.requiresApproval)
-        XCTAssertNil(controller.errorMessage)
-
-        controller.openSystemSettings()
-        XCTAssertEqual(mock.openedSettingsCount, 1)
-    }
-
-    @MainActor
     func testErrorIsExposedWhenRegisterFails() {
         let mock = MockLaunchAtLoginService(status: .notRegistered)
         mock.registerError = NSError(domain: "test", code: 2, userInfo: [NSLocalizedDescriptionKey: "Error de prueba"])
@@ -99,10 +64,44 @@ final class LaunchAtLoginTests: XCTestCase {
         XCTAssertNil(controller.errorMessage)
     }
 
+    func testLaunchAgentServiceCreatesAndRemovesPlist() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macpulse-launchagent-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let service = LaunchAgentLoginService(
+            bundleURL: URL(fileURLWithPath: "/Applications/MacPulse.app"),
+            bundleIdentifier: "com.diegomadariaga.macpulse.test",
+            launchAgentsDirectory: tempDir
+        )
+
+        XCTAssertEqual(service.currentStatus, .notRegistered)
+
+        try service.register()
+        XCTAssertEqual(service.currentStatus, .enabled)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: service.plistURL.path))
+
+        let data = try Data(contentsOf: service.plistURL)
+        let plist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+        )
+        XCTAssertEqual(plist["Label"] as? String, "com.diegomadariaga.macpulse.test")
+        XCTAssertEqual(plist["RunAtLoad"] as? Bool, true)
+        XCTAssertEqual(plist["ProgramArguments"] as? [String], ["/usr/bin/open", "-a", "/Applications/MacPulse.app"])
+
+        try service.unregister()
+        XCTAssertEqual(service.currentStatus, .notRegistered)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: service.plistURL.path))
+    }
+
     func testNonAppBundleIsUnavailable() {
-        let service = SystemLaunchAtLoginService(bundleURL: URL(fileURLWithPath: "/tmp/MacPulse"))
+        let tempDir = FileManager.default.temporaryDirectory
+        let service = LaunchAgentLoginService(
+            bundleURL: URL(fileURLWithPath: "/tmp/MacPulse"),
+            launchAgentsDirectory: tempDir
+        )
         XCTAssertEqual(service.currentStatus, .unavailable)
         XCTAssertThrowsError(try service.register())
-        XCTAssertThrowsError(try service.unregister())
     }
 }

@@ -1,13 +1,10 @@
 import Foundation
 import Observation
-import ServiceManagement
 
-/// Estado del registro de inicio automático en macOS (`SMAppService.mainApp`).
+/// Estado del inicio automático de MacPulse en macOS (vía LaunchAgent del usuario).
 public enum LaunchAtLoginStatus: Sendable, Equatable {
     case enabled
     case notRegistered
-    case requiresApproval
-    case notFound
     case unavailable
 }
 
@@ -22,24 +19,43 @@ public enum LaunchAtLoginError: LocalizedError, Sendable {
     }
 }
 
-/// Abstracción sobre `SMAppService.mainApp` para facilitar pruebas unitarias.
+/// Abstracción del servicio de inicio automático para facilitar pruebas unitarias.
 public protocol LaunchAtLoginService: Sendable {
     var currentStatus: LaunchAtLoginStatus { get }
     func register() throws
     func unregister() throws
-    func openSystemSettings()
 }
 
-/// Implementación real respaldada por `ServiceManagement.SMAppService.mainApp`.
-public struct SystemLaunchAtLoginService: LaunchAtLoginService {
-    private let bundleURL: URL
+/// Implementación basada en `~/Library/LaunchAgents/<bundle-id>.plist`.
+/// Funciona de forma fiable incluso con builds firmados ad-hoc (sin Developer ID).
+public struct LaunchAgentLoginService: LaunchAtLoginService {
+    public let bundleURL: URL
+    public let bundleIdentifier: String
+    public let launchAgentsDirectory: URL
 
-    public init(bundle: Bundle = .main) {
+    public init(
+        bundle: Bundle = .main,
+        launchAgentsDirectory: URL? = nil
+    ) {
         self.bundleURL = bundle.bundleURL
+        self.bundleIdentifier = bundle.bundleIdentifier ?? "com.diegomadariaga.macpulse"
+        self.launchAgentsDirectory = launchAgentsDirectory
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
     }
 
-    public init(bundleURL: URL) {
+    public init(
+        bundleURL: URL,
+        bundleIdentifier: String = "com.diegomadariaga.macpulse",
+        launchAgentsDirectory: URL
+    ) {
         self.bundleURL = bundleURL
+        self.bundleIdentifier = bundleIdentifier
+        self.launchAgentsDirectory = launchAgentsDirectory
+    }
+
+    public var plistURL: URL {
+        launchAgentsDirectory.appendingPathComponent("\(bundleIdentifier).plist", isDirectory: false)
     }
 
     private var isAppBundle: Bool {
@@ -48,32 +64,37 @@ public struct SystemLaunchAtLoginService: LaunchAtLoginService {
 
     public var currentStatus: LaunchAtLoginStatus {
         guard isAppBundle else { return .unavailable }
-        switch SMAppService.mainApp.status {
-        case .enabled:
-            return .enabled
-        case .notRegistered:
-            return .notRegistered
-        case .requiresApproval:
-            return .requiresApproval
-        case .notFound:
-            return .notFound
-        @unknown default:
-            return .notRegistered
-        }
+        return FileManager.default.fileExists(atPath: plistURL.path) ? .enabled : .notRegistered
     }
 
     public func register() throws {
         guard isAppBundle else { throw LaunchAtLoginError.notRunningFromAppBundle }
-        try SMAppService.mainApp.register()
+
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: launchAgentsDirectory.path) {
+            try fm.createDirectory(at: launchAgentsDirectory, withIntermediateDirectories: true)
+        }
+
+        let plist: [String: Any] = [
+            "Label": bundleIdentifier,
+            "ProgramArguments": ["/usr/bin/open", "-a", bundleURL.path],
+            "RunAtLoad": true,
+            "LimitLoadToSessionType": "Aqua"
+        ]
+
+        let data = try PropertyListSerialization.data(
+            fromPropertyList: plist,
+            format: .xml,
+            options: 0
+        )
+        try data.write(to: plistURL, options: .atomic)
     }
 
     public func unregister() throws {
-        guard isAppBundle else { throw LaunchAtLoginError.notRunningFromAppBundle }
-        try SMAppService.mainApp.unregister()
-    }
-
-    public func openSystemSettings() {
-        SMAppService.openSystemSettingsLoginItems()
+        let fm = FileManager.default
+        if fm.fileExists(atPath: plistURL.path) {
+            try fm.removeItem(at: plistURL)
+        }
     }
 }
 
@@ -87,29 +108,22 @@ public final class LaunchAtLoginController {
     private let service: any LaunchAtLoginService
 
     public var isEnabled: Bool {
-        status == .enabled || status == .requiresApproval
+        status == .enabled
     }
 
     public var isAvailable: Bool {
-        status != .unavailable && status != .notFound
+        status != .unavailable
     }
 
-    public var requiresApproval: Bool {
-        status == .requiresApproval
-    }
-
-    public init(service: any LaunchAtLoginService = SystemLaunchAtLoginService()) {
+    public init(service: any LaunchAtLoginService = LaunchAgentLoginService()) {
         self.service = service
         self.status = service.currentStatus
     }
 
-    /// Sincroniza el estado con Ajustes del Sistema.
+    /// Sincroniza el estado con el archivo LaunchAgent en disco.
     public func refresh() {
-        let updated = service.currentStatus
-        status = updated
-        if updated == .enabled || updated == .notRegistered || updated == .requiresApproval {
-            errorMessage = nil
-        }
+        status = service.currentStatus
+        errorMessage = nil
     }
 
     /// Activa o desactiva el inicio automático al arrancar macOS.
@@ -124,16 +138,7 @@ public final class LaunchAtLoginController {
             status = service.currentStatus
         } catch {
             status = service.currentStatus
-            // Si macOS deja el ítem pendiente de aprobación, mostrar el aviso dedicado en vez de un error.
-            if enabled && status == .requiresApproval {
-                errorMessage = nil
-            } else {
-                errorMessage = error.localizedDescription
-            }
+            errorMessage = error.localizedDescription
         }
-    }
-
-    public func openSystemSettings() {
-        service.openSystemSettings()
     }
 }

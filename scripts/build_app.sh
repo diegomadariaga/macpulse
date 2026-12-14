@@ -57,7 +57,7 @@ else
     while IFS= read -r f; do APP_FILES+=("$f"); done < <(find Sources/MacPulse -name '*.swift' | sort)
 
     swiftc -O -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
-        -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework ServiceManagement \
+        -framework AppKit -framework SwiftUI -framework IOKit -framework Network \
         -emit-module -emit-object -parse-as-library \
         -module-name MacPulseCore \
         -emit-module-path "$DIRECT_DIR/MacPulseCore.swiftmodule" \
@@ -66,7 +66,7 @@ else
 
     swiftc -O -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
         -I "$DIRECT_DIR" \
-        -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework ServiceManagement \
+        -framework AppKit -framework SwiftUI -framework IOKit -framework Network \
         -parse-as-library \
         "$DIRECT_DIR/MacPulseCore.o" \
         "${APP_FILES[@]}" \

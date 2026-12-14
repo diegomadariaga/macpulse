@@ -20,7 +20,7 @@ CORE_FILES=()
 while IFS= read -r f; do CORE_FILES+=("$f"); done < <(find Sources/MacPulseCore -name '*.swift' | sort)
 
 swiftc -Onone -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
-    -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework ServiceManagement \
+    -framework AppKit -framework SwiftUI -framework IOKit -framework Network \
     -emit-module -emit-object -parse-as-library \
     -module-name MacPulseCore \
     -emit-module-path "$TEST_DIR/MacPulseCore.swiftmodule" \
@@ -167,12 +167,30 @@ struct MacPulseTestRunner {
         print("✓ UpdateTests: SemVer, GitHub Release JSON, SHA-256 y validación OK")
 
         // 11. LaunchAtLogin
-        let nonAppService = SystemLaunchAtLoginService(bundleURL: URL(fileURLWithPath: "/tmp/MacPulse"))
+        let launchTempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macpulse-launchagent-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: launchTempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: launchTempDir) }
+
+        let nonAppService = LaunchAgentLoginService(
+            bundleURL: URL(fileURLWithPath: "/tmp/MacPulse"),
+            launchAgentsDirectory: launchTempDir
+        )
         assertTrue(nonAppService.currentStatus == .unavailable, "Non-.app should be unavailable")
-        let launchController = await MainActor.run { LaunchAtLoginController(service: nonAppService) }
-        let isAvail = await MainActor.run { launchController.isAvailable }
-        assertTrue(!isAvail, "Non-.app controller should not be available")
-        print("✓ LaunchAtLoginTests: validación de bundle OK")
+
+        let appLaunchService = LaunchAgentLoginService(
+            bundleURL: URL(fileURLWithPath: "/Applications/MacPulse.app"),
+            bundleIdentifier: "com.diegomadariaga.macpulse.test",
+            launchAgentsDirectory: launchTempDir
+        )
+        assertTrue(appLaunchService.currentStatus == .notRegistered, "Initial LaunchAgent status")
+        try appLaunchService.register()
+        assertTrue(appLaunchService.currentStatus == .enabled, "LaunchAgent registered")
+        assertTrue(FileManager.default.fileExists(atPath: appLaunchService.plistURL.path), "LaunchAgent plist exists")
+        try appLaunchService.unregister()
+        assertTrue(appLaunchService.currentStatus == .notRegistered, "LaunchAgent unregistered")
+        assertTrue(!FileManager.default.fileExists(atPath: appLaunchService.plistURL.path), "LaunchAgent plist removed")
+        print("✓ LaunchAtLoginTests: creación, estado y borrado de LaunchAgent OK")
 
         print("\n✅ Todas las pruebas pasaron correctamente.")
     }
@@ -181,7 +199,7 @@ EOF
 
 swiftc -Onone -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
     -I "$TEST_DIR" \
-    -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework ServiceManagement \
+    -framework AppKit -framework SwiftUI -framework IOKit -framework Network \
     -parse-as-library \
     "$TEST_DIR/MacPulseCore.o" \
     "$TEST_DIR/TestMain.swift" \

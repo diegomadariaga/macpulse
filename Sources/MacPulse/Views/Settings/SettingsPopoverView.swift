@@ -80,32 +80,21 @@ private struct LaunchAtLoginSettingsSection: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
-            Toggle(
-                "Iniciar al arrancar macOS",
-                isOn: Binding(
-                    get: { launchAtLogin.isEnabled },
-                    set: { launchAtLogin.setEnabled($0) }
+            VStack(spacing: 6) {
+                Toggle(
+                    "Iniciar al arrancar macOS",
+                    isOn: Binding(
+                        get: { launchAtLogin.isEnabled },
+                        set: { launchAtLogin.setEnabled($0) }
+                    )
                 )
-            )
+            }
             .toggleStyle(.switch)
             .controlSize(.mini)
             .font(.callout)
             .disabled(!launchAtLogin.isAvailable)
 
-            if launchAtLogin.requiresApproval {
-                HStack(spacing: 8) {
-                    Text("Requiere aprobación en Ajustes del Sistema → Ítems de inicio.")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
-                    Button("Abrir Ajustes") {
-                        launchAtLogin.openSystemSettings()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                }
-            } else if let errorMessage = launchAtLogin.errorMessage {
+            if let errorMessage = launchAtLogin.errorMessage {
                 Text(errorMessage)
                     .font(.caption2)
                     .foregroundStyle(.red)

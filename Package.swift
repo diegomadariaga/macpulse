@@ -23,8 +23,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("IOKit"),
                 .linkedFramework("Network"),
-                .linkedFramework("AppKit"),
-                .linkedFramework("ServiceManagement")
+                .linkedFramework("AppKit")
             ]
         ),
         .executableTarget(
