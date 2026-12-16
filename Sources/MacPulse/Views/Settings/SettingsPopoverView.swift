@@ -21,6 +21,31 @@ struct SettingsPopoverView: View {
             .controlSize(.mini)
             .font(.callout)
 
+            Divider()
+                .padding(.vertical, 2)
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("Unidad de red")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("", selection: $appState.networkSpeedUnit) {
+                        Text("MB/s").tag(NetworkSpeedUnit.bytes)
+                        Text("Mbps").tag(NetworkSpeedUnit.bits)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 132)
+                }
+
+                Text("Elige entre bytes por segundo (MB/s) o bits por segundo (Mbps).")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Text("Con el popover y la ventana cerrados, MacPulse solo muestrea las métricas activas arriba para ahorrar batería.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
