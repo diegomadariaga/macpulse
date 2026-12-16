@@ -151,6 +151,9 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         appState.needsProcessSampling = (tab == .compute || tab == .memory)
 
         if let window = detailWindow {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
             window.makeKeyAndOrderFront(nil)
             NSApplication.shared.activate(ignoringOtherApps: true)
             appState.isDetailWindowVisible = true
@@ -176,6 +179,21 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         window.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
         appState.isDetailWindowVisible = true
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window == detailWindow else { return }
+        appState.isDetailWindowVisible = window.occlusionState.contains(.visible) && !window.isMiniaturized
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window == detailWindow else { return }
+        appState.isDetailWindowVisible = false
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window == detailWindow else { return }
+        appState.isDetailWindowVisible = window.occlusionState.contains(.visible)
     }
 
     func windowWillClose(_ notification: Notification) {
