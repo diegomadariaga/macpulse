@@ -33,8 +33,6 @@ public struct MenuBarConfig: Sendable, Equatable {
 public final class AppState {
     // MARK: - Métricas actuales
     public var network: NetworkMetrics = .empty
-    public var networkDisplayDownloadBytesPerSec: Double = 0
-    public var networkDisplayUploadBytesPerSec: Double = 0
     public var cpu: CPUMetrics = .empty
     public var gpu: GPUMetrics = .empty
     public var memory: MemoryMetrics = .empty
@@ -54,25 +52,6 @@ public final class AppState {
     // MARK: - Configuración de barra de menú
     public var menuBarConfig: MenuBarConfig {
         didSet { saveMenuBarConfig() }
-    }
-
-    /// Intervalo de refresco visual (1, 2 o 3 s) para los valores numéricos de red suavizados.
-    public var networkRefreshInterval: Int {
-        didSet {
-            let clamped = NetworkSpeedSmoother.clampInterval(networkRefreshInterval)
-            if networkRefreshInterval != clamped {
-                networkRefreshInterval = clamped
-                return
-            }
-            guard networkRefreshInterval != oldValue else { return }
-            networkSmoother.refreshIntervalTicks = clamped
-            UserDefaults.standard.set(clamped, forKey: DefaultsKey.networkRefreshInterval)
-            if networkSmoother.publishCurrentAverage() {
-                networkDisplayDownloadBytesPerSec = networkSmoother.displayedDownloadBytesPerSec
-                networkDisplayUploadBytesPerSec = networkSmoother.displayedUploadBytesPerSec
-                onMenuBarNeedsUpdate?()
-            }
-        }
     }
 
     // MARK: - Visibilidad para ahorro inteligente
@@ -125,7 +104,6 @@ public final class AppState {
     public var onMenuBarNeedsUpdate: (() -> Void)?
 
     // MARK: - Motores privados
-    private var networkSmoother: NetworkSpeedSmoother
     private let networkMonitor = NetworkMonitor()
     private let cpuMonitor = CPUMonitor()
     private let gpuMonitor = GPUMonitor()
@@ -250,18 +228,10 @@ public final class AppState {
         static let showGPU = "macpulse.menubar.showGPU"
         static let showMemory = "macpulse.menubar.showMemory"
         static let showDisk = "macpulse.menubar.showDisk"
-        static let networkRefreshInterval = "macpulse.network.refreshInterval"
     }
 
     public init() {
-        let refreshInterval = Self.loadNetworkRefreshInterval()
         self.menuBarConfig = Self.loadMenuBarConfig()
-        self.networkRefreshInterval = refreshInterval
-        self.networkSmoother = NetworkSpeedSmoother(
-            windowSize: 3,
-            noiseFloorBytesPerSec: 1024.0,
-            refreshIntervalTicks: refreshInterval
-        )
         observeVolumeChanges()
         syncSamplingPlan()
     }
@@ -439,7 +409,7 @@ public final class AppState {
         guard menuBarConfig.hasAnyEnabled else { return nil }
         var parts: [String] = []
         if menuBarConfig.showNetwork {
-            parts.append("↓\(Formatting.compactSpeed(networkDisplayDownloadBytesPerSec)) ↑\(Formatting.compactSpeed(networkDisplayUploadBytesPerSec))")
+            parts.append("↓\(Formatting.compactSpeed(network.downloadBytesPerSec)) ↑\(Formatting.compactSpeed(network.uploadBytesPerSec))")
         }
         if menuBarConfig.showCPU {
             parts.append("CPU \(Formatting.percent(cpu.totalUsage))")
@@ -570,13 +540,6 @@ public final class AppState {
             if network != net { network = net }
             networkDownloadHistory.append(net.downloadBytesPerSec)
             networkUploadHistory.append(net.uploadBytesPerSec)
-            networkSmoother.record(download: net.downloadBytesPerSec, upload: net.uploadBytesPerSec)
-            if networkDisplayDownloadBytesPerSec != networkSmoother.displayedDownloadBytesPerSec {
-                networkDisplayDownloadBytesPerSec = networkSmoother.displayedDownloadBytesPerSec
-            }
-            if networkDisplayUploadBytesPerSec != networkSmoother.displayedUploadBytesPerSec {
-                networkDisplayUploadBytesPerSec = networkSmoother.displayedUploadBytesPerSec
-            }
         }
         if let c = payload.cpu {
             if cpu != c { cpu = c }
@@ -627,14 +590,6 @@ public final class AppState {
             }
         }
         volumeObservers = [mountObs, unmountObs]
-    }
-
-    private static func loadNetworkRefreshInterval() -> Int {
-        let defaults = UserDefaults.standard
-        guard defaults.object(forKey: DefaultsKey.networkRefreshInterval) != nil else {
-            return 2
-        }
-        return NetworkSpeedSmoother.clampInterval(defaults.integer(forKey: DefaultsKey.networkRefreshInterval))
     }
 
     private static func loadMenuBarConfig() -> MenuBarConfig {

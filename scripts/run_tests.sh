@@ -56,18 +56,6 @@ struct MacPulseTestRunner {
         assertTrue(Formatting.diskBytes(1_000_000_000) == "1.00 GB", "disk GB")
         print("✓ FormattingTests")
 
-        // 2b. NetworkSpeedSmoother
-        var smoother = NetworkSpeedSmoother(windowSize: 3, noiseFloorBytesPerSec: 1024, refreshIntervalTicks: 2)
-        smoother.record(download: 500, upload: 2048)
-        assertTrue(smoother.displayedDownloadBytesPerSec == 0, "Smoother noise floor")
-        assertTrue(smoother.displayedUploadBytesPerSec == 2048, "Smoother initial publish")
-        let changed1 = smoother.record(download: 6000, upload: 4096)
-        assertTrue(!changed1 && smoother.displayedDownloadBytesPerSec == 0, "Smoother cadence wait")
-        let changed2 = smoother.record(download: 5500, upload: 6144)
-        assertTrue(changed2 && abs(smoother.displayedDownloadBytesPerSec - 4000) < 0.01, "Smoother 3s average down")
-        assertTrue(abs(smoother.displayedUploadBytesPerSec - 4096) < 0.01, "Smoother 3s average up")
-        print("✓ NetworkSpeedSmootherTests")
-
         // 3. CPU
         let cpuMon = CPUMonitor()
         _ = cpuMon.sample()
