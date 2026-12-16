@@ -4,77 +4,44 @@ on:
   push:
     branches:
       - main
-    paths-ignore:
-      - "**.md"
-      - "LICENSE"
-      - ".gitignore"
-      - ".github/**"
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Optional SemVer override (e.g. 1.2.0). Leave empty to auto-bump."
-        required: false
-        type: string
-
-permissions:
-  contents: write
 
 concurrency:
-  group: release-main
+  group: release-please-main
   cancel-in-progress: false
 
 jobs:
-  release:
+  release-please:
+    name: Release Please
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - name: Run Release Please
+        id: release
+        uses: googleapis/release-please-action@v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build-and-publish:
     name: Build, Test & Publish Release
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
     runs-on: macos-15
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
-
-      - name: Determine next version
-        id: version
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-
-          if [[ -n "$INPUT_VERSION" ]]; then
-            NEXT_VERSION="${INPUT_VERSION#v}"
-            if ! [[ "$NEXT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-              echo "Error: invalid SemVer '$NEXT_VERSION'" >&2
-              exit 1
-            fi
-          else
-            LAST_TAG="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)"
-
-            if [[ -z "$LAST_TAG" ]]; then
-              NEXT_VERSION="1.0.0"
-            else
-              BASE="${LAST_TAG#v}"
-              IFS='.' read -r MAJOR MINOR PATCH <<< "${BASE%%[-+]*}"
-              LOG="$(git log "${LAST_TAG}..HEAD" --pretty=format:'%s%n%b' || true)"
-
-              if grep -Eq '(^BREAKING CHANGE:|^[a-z]+(\([^)]+\))?!:)' <<< "$LOG"; then
-                NEXT_VERSION="$((MAJOR + 1)).0.0"
-              elif grep -Eq '^feat(\([^)]+\))?:' <<< "$LOG"; then
-                NEXT_VERSION="${MAJOR}.$((MINOR + 1)).0"
-              else
-                NEXT_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))"
-              fi
-            fi
-          fi
-
-          TAG="v${NEXT_VERSION}"
-          if git rev-parse "$TAG" >/dev/null 2>&1; then
-            echo "Error: tag '${TAG}' already exists." >&2
-            exit 1
-          fi
-
-          echo "version=${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Next release: ${TAG}"
+          ref: ${{ needs.release-please.outputs.sha || github.sha }}
 
       - name: Cache Swift build artifacts
         uses: actions/cache@v6
@@ -88,21 +55,43 @@ jobs:
       - name: Run tests
         run: ./scripts/run_tests.sh
 
-      - name: Build MacPulse.app and package MacPulse.dmg
-        run: ./scripts/release.sh "${{ steps.version.outputs.version }}" --dry-run --skip-tests
+      - name: Build MacPulse.app and package artifacts
+        run: ./scripts/release.sh "${{ needs.release-please.outputs.version }}" --dry-run --skip-tests
 
-      - name: Publish GitHub Release
+      - name: Upload assets and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
           set -euo pipefail
 
+          for i in $(seq 1 15); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              break
+            fi
+            if [[ "$i" -eq 15 ]]; then
+              echo "Error: draft release '${TAG}' not found." >&2
+              exit 1
+            fi
+            sleep 2
+          done
+
+          gh release upload "$TAG" \
+            dist/MacPulse.dmg \
+            dist/MacPulse.dmg.sha256 \
+            dist/MacPulse.zip \
+            dist/MacPulse.zip.sha256 \
+            --clobber
+
+          EXISTING_BODY="$(gh release view "$TAG" --json body --jq '.body')"
           SHA256="$(awk '{print $1}' dist/MacPulse.dmg.sha256)"
           ZIP_SHA256="$(awk '{print $1}' dist/MacPulse.zip.sha256)"
 
-          cat > /tmp/release-notes.md <<EOF
+          printf '%s\n' "$EXISTING_BODY" > /tmp/release-notes.md
+          cat >> /tmp/release-notes.md <<EOF
+
+          ---
+
           ## Installation
 
           1. Download **MacPulse.dmg** below.
@@ -120,12 +109,7 @@ jobs:
           \`\`\`
           EOF
 
-          gh release create "$TAG" \
-            dist/MacPulse.dmg \
-            dist/MacPulse.dmg.sha256 \
-            dist/MacPulse.zip \
-            dist/MacPulse.zip.sha256 \
-            --target "$GITHUB_SHA" \
+          gh release edit "$TAG" \
             --title "MacPulse ${TAG}" \
             --notes-file /tmp/release-notes.md \
-            --generate-notes
+            --draft=false

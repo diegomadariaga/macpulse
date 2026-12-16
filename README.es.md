@@ -128,14 +128,12 @@ macpulse/
 
 ## Publicar versiones (Mantenedores)
 
-Los releases se publican **automáticamente en cada merge a `main`** mediante [`.github/workflows/release.yml`](.github/workflows/release.yml) en un runner Apple Silicon (`macos-15`):
+Los releases se gestionan con **[Release Please](https://github.com/googleapis/release-please)** mediante [`.github/workflows/release.yml`](.github/workflows/release.yml):
 
-- **Primer release**: comienza en `v1.0.0`.
-- **Incremento SemVer automático** (según Conventional Commits desde el último tag):
-  - `BREAKING CHANGE:` o `type!:` → **major** (`v2.0.0`)
-  - `feat:` → **minor** (`v1.1.0`)
-  - Cualquier otro commit (`fix:`, `chore:`, etc.) → **patch** (`v1.0.1`)
-- También puedes lanzar un release manual con una versión específica desde **Actions → Release → Run workflow**, o empaquetar localmente con `./scripts/release.sh`:
+1. Mergea tus PRs a `main` usando **Conventional Commits** (`feat:`, `fix:`, `perf:`, `refactor:`, o `BREAKING CHANGE:` / `type!:`).
+2. Release Please abre y actualiza automáticamente un único **Release PR** (`chore(main): release X.Y.Z`) que acumula todos los cambios en `CHANGELOG.md` y calcula el siguiente SemVer.
+3. Mientras ese PR siga abierto no se publica nada. Cuando decidas lanzar la versión, **mergea el Release PR**: GitHub Actions ejecutará las pruebas en `macos-15`, empaquetará `MacPulse.dmg` y `MacPulse.zip` con checksums SHA-256, los subirá al release y lo publicará de forma atómica.
+4. También puedes probar o empaquetar un release localmente con `./scripts/release.sh`:
 
 ```bash
 # Probar todo localmente (tests + build release + DMG) sin subir nada

@@ -128,14 +128,12 @@ macpulse/
 
 ## Releasing (Maintainers)
 
-Releases are published **automatically on every merge to `main`** via [`.github/workflows/release.yml`](.github/workflows/release.yml) on an Apple Silicon runner (`macos-15`):
+Releases are managed with **[Release Please](https://github.com/googleapis/release-please)** via [`.github/workflows/release.yml`](.github/workflows/release.yml):
 
-- **First release**: starts at `v1.0.0`.
-- **Automatic SemVer bump** (based on Conventional Commits since the last tag):
-  - `BREAKING CHANGE:` or `type!:` → **major** (`v2.0.0`)
-  - `feat:` → **minor** (`v1.1.0`)
-  - Any other commit (`fix:`, `chore:`, etc.) → **patch** (`v1.0.1`)
-- You can also trigger a manual release with a custom version from **Actions → Release → Run workflow**, or package locally with `./scripts/release.sh`:
+1. Merge PRs into `main` using **Conventional Commits** (`feat:`, `fix:`, `perf:`, `refactor:`, or `BREAKING CHANGE:` / `type!:`).
+2. Release Please automatically opens and updates a single **Release PR** (`chore(main): release X.Y.Z`) that batches all changes into `CHANGELOG.md` and computes the next SemVer version.
+3. Nothing is published while that PR remains open. When you are ready to ship, **merge the Release PR** — GitHub Actions will run tests on `macos-15`, package `MacPulse.dmg` and `MacPulse.zip` with SHA-256 checksums, attach them to the release, and publish it atomically.
+4. You can also test or package a release locally with `./scripts/release.sh`:
 
 ```bash
 # Test everything locally (tests + release build + DMG) without pushing
