@@ -98,8 +98,8 @@ enum StatusBarRenderer {
         if config.showNetwork {
             columns.append(Column(
                 kind: .network(
-                    down: Formatting.compactSpeed(appState.networkDisplayDownloadBytesPerSec),
-                    up: Formatting.compactSpeed(appState.networkDisplayUploadBytesPerSec)
+                    down: Formatting.compactSpeed(appState.network.downloadBytesPerSec),
+                    up: Formatting.compactSpeed(appState.network.uploadBytesPerSec)
                 ),
                 width: networkColumnWidth
             ))
