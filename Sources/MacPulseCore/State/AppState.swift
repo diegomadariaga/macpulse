@@ -54,6 +54,14 @@ public final class AppState {
         didSet { saveMenuBarConfig() }
     }
 
+    public var networkSpeedUnit: NetworkSpeedUnit {
+        didSet {
+            guard networkSpeedUnit != oldValue else { return }
+            UserDefaults.standard.set(networkSpeedUnit.rawValue, forKey: DefaultsKey.networkSpeedUnit)
+            onMenuBarNeedsUpdate?()
+        }
+    }
+
     // MARK: - Visibilidad para ahorro inteligente
     public var isPopoverVisible: Bool = false {
         didSet {
@@ -228,10 +236,12 @@ public final class AppState {
         static let showGPU = "macpulse.menubar.showGPU"
         static let showMemory = "macpulse.menubar.showMemory"
         static let showDisk = "macpulse.menubar.showDisk"
+        static let networkSpeedUnit = "macpulse.network.speedUnit"
     }
 
     public init() {
         self.menuBarConfig = Self.loadMenuBarConfig()
+        self.networkSpeedUnit = Self.loadNetworkSpeedUnit()
         observeVolumeChanges()
         syncSamplingPlan()
     }
@@ -409,7 +419,7 @@ public final class AppState {
         guard menuBarConfig.hasAnyEnabled else { return nil }
         var parts: [String] = []
         if menuBarConfig.showNetwork {
-            parts.append("↓\(Formatting.compactSpeed(network.downloadBytesPerSec)) ↑\(Formatting.compactSpeed(network.uploadBytesPerSec))")
+            parts.append("↓\(Formatting.compactSpeed(network.downloadBytesPerSec, unit: networkSpeedUnit)) ↑\(Formatting.compactSpeed(network.uploadBytesPerSec, unit: networkSpeedUnit))")
         }
         if menuBarConfig.showCPU {
             parts.append("CPU \(Formatting.percent(cpu.totalUsage))")
@@ -590,6 +600,14 @@ public final class AppState {
             }
         }
         volumeObservers = [mountObs, unmountObs]
+    }
+
+    private static func loadNetworkSpeedUnit() -> NetworkSpeedUnit {
+        guard let raw = UserDefaults.standard.string(forKey: DefaultsKey.networkSpeedUnit),
+              let unit = NetworkSpeedUnit(rawValue: raw) else {
+            return .bytes
+        }
+        return unit
     }
 
     private static func loadMenuBarConfig() -> MenuBarConfig {

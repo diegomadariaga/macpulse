@@ -52,6 +52,8 @@ struct MacPulseTestRunner {
         assertTrue(Formatting.speed(0) == "0 B/s", "speed 0")
         assertTrue(Formatting.speed(1536) == "1.5 KB/s", "speed KB")
         assertTrue(Formatting.compactSpeed(150 * 1024 * 1024) == "150 MB/s", "compactSpeed >= 100 MB/s")
+        assertTrue(Formatting.speed(5_000_000, unit: .bits) == "40.0 Mbps", "speed Mbps")
+        assertTrue(Formatting.compactSpeed(15_000_000, unit: .bits) == "120 Mbps", "compactSpeed >= 100 Mbps")
         assertTrue(Formatting.memoryBytes(1024 * 1024 * 1024) == "1.00 GB", "memory GB")
         assertTrue(Formatting.diskBytes(1_000_000_000) == "1.00 GB", "disk GB")
         print("✓ FormattingTests")

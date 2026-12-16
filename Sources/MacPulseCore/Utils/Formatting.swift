@@ -1,38 +1,87 @@
 import Foundation
 
+public enum NetworkSpeedUnit: String, CaseIterable, Sendable, Equatable {
+    case bytes
+    case bits
+
+    public var label: String {
+        switch self {
+        case .bytes: return "MB/s"
+        case .bits: return "Mbps"
+        }
+    }
+}
+
 public enum Formatting {
-    public static func speed(_ bytesPerSec: Double) -> String {
+    public static func speed(_ bytesPerSec: Double, unit: NetworkSpeedUnit = .bytes) -> String {
         let clamped = max(0, bytesPerSec)
-        if clamped < 1024 {
-            return String(format: "%.0f B/s", clamped)
-        } else if clamped < 1024 * 1024 {
-            let kb = clamped / 1024.0
-            return kb >= 100 ? String(format: "%.0f KB/s", kb) : String(format: "%.1f KB/s", kb)
-        } else if clamped < 1024 * 1024 * 1024 {
-            let mb = clamped / (1024.0 * 1024.0)
-            return mb >= 100 ? String(format: "%.0f MB/s", mb) : String(format: "%.1f MB/s", mb)
-        } else {
-            let gb = clamped / (1024.0 * 1024.0 * 1024.0)
-            return String(format: "%.2f GB/s", gb)
+        switch unit {
+        case .bytes:
+            if clamped < 1024 {
+                return String(format: "%.0f B/s", clamped)
+            } else if clamped < 1024 * 1024 {
+                let kb = clamped / 1024.0
+                return kb >= 100 ? String(format: "%.0f KB/s", kb) : String(format: "%.1f KB/s", kb)
+            } else if clamped < 1024 * 1024 * 1024 {
+                let mb = clamped / (1024.0 * 1024.0)
+                return mb >= 100 ? String(format: "%.0f MB/s", mb) : String(format: "%.1f MB/s", mb)
+            } else {
+                let gb = clamped / (1024.0 * 1024.0 * 1024.0)
+                return String(format: "%.2f GB/s", gb)
+            }
+        case .bits:
+            let bits = clamped * 8.0
+            if bits < 1000 {
+                return String(format: "%.0f bps", bits)
+            } else if bits < 1_000_000 {
+                let kb = bits / 1000.0
+                return kb >= 100 ? String(format: "%.0f Kbps", kb) : String(format: "%.1f Kbps", kb)
+            } else if bits < 1_000_000_000 {
+                let mb = bits / 1_000_000.0
+                return mb >= 100 ? String(format: "%.0f Mbps", mb) : String(format: "%.1f Mbps", mb)
+            } else {
+                let gb = bits / 1_000_000_000.0
+                return String(format: "%.2f Gbps", gb)
+            }
         }
     }
 
-    public static func compactSpeed(_ bytesPerSec: Double) -> String {
+    public static func compactSpeed(_ bytesPerSec: Double, unit: NetworkSpeedUnit = .bytes) -> String {
         let clamped = max(0, bytesPerSec)
-        if clamped < 1024 {
-            return String(format: "%.0f B/s", clamped)
-        } else if clamped < 1024 * 1024 {
-            let kb = clamped / 1024.0
-            return kb >= 10 ? String(format: "%.0f KB/s", kb) : String(format: "%.1f KB/s", kb)
-        } else if clamped < 1024 * 1024 * 1024 {
-            let mb = clamped / (1024.0 * 1024.0)
-            if mb >= 100 {
-                return String(format: "%.0f MB/s", mb)
+        switch unit {
+        case .bytes:
+            if clamped < 1024 {
+                return String(format: "%.0f B/s", clamped)
+            } else if clamped < 1024 * 1024 {
+                let kb = clamped / 1024.0
+                return kb >= 10 ? String(format: "%.0f KB/s", kb) : String(format: "%.1f KB/s", kb)
+            } else if clamped < 1024 * 1024 * 1024 {
+                let mb = clamped / (1024.0 * 1024.0)
+                if mb >= 100 {
+                    return String(format: "%.0f MB/s", mb)
+                }
+                return mb >= 10 ? String(format: "%.1f MB/s", mb) : String(format: "%.2f MB/s", mb)
+            } else {
+                let gb = clamped / (1024.0 * 1024.0 * 1024.0)
+                return String(format: "%.2f GB/s", gb)
             }
-            return mb >= 10 ? String(format: "%.1f MB/s", mb) : String(format: "%.2f MB/s", mb)
-        } else {
-            let gb = clamped / (1024.0 * 1024.0 * 1024.0)
-            return String(format: "%.2f GB/s", gb)
+        case .bits:
+            let bits = clamped * 8.0
+            if bits < 1000 {
+                return String(format: "%.0f bps", bits)
+            } else if bits < 1_000_000 {
+                let kb = bits / 1000.0
+                return kb >= 10 ? String(format: "%.0f Kbps", kb) : String(format: "%.1f Kbps", kb)
+            } else if bits < 1_000_000_000 {
+                let mb = bits / 1_000_000.0
+                if mb >= 100 {
+                    return String(format: "%.0f Mbps", mb)
+                }
+                return mb >= 10 ? String(format: "%.1f Mbps", mb) : String(format: "%.2f Mbps", mb)
+            } else {
+                let gb = bits / 1_000_000_000.0
+                return String(format: "%.2f Gbps", gb)
+            }
         }
     }
 

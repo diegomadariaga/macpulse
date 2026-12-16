@@ -12,7 +12,7 @@ enum StatusBarRenderer {
     private static let height: CGFloat = 22
     private static let horizontalPadding: CGFloat = 1
     private static let columnSpacing: CGFloat = 5
-    private static let networkColumnWidth: CGFloat = 56
+    private static let networkColumnWidth: CGFloat = 60
     private static let metricColumnWidth: CGFloat = 28
 
     // Pre-construir fuentes, estilos y diccionarios de atributos una sola vez
@@ -98,8 +98,8 @@ enum StatusBarRenderer {
         if config.showNetwork {
             columns.append(Column(
                 kind: .network(
-                    down: Formatting.compactSpeed(appState.network.downloadBytesPerSec),
-                    up: Formatting.compactSpeed(appState.network.uploadBytesPerSec)
+                    down: Formatting.compactSpeed(appState.network.downloadBytesPerSec, unit: appState.networkSpeedUnit),
+                    up: Formatting.compactSpeed(appState.network.uploadBytesPerSec, unit: appState.networkSpeedUnit)
                 ),
                 width: networkColumnWidth
             ))
