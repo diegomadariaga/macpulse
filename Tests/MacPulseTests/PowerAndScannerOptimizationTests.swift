@@ -30,7 +30,8 @@ final class PowerAndScannerOptimizationTests: XCTestCase {
         "macpulse.network.speedUnit"
     ]
 
-    private func withPreservedUserDefaults(_ body: () async throws -> Void) async rethrows {
+    @MainActor
+    private func withPreservedUserDefaults(_ body: () throws -> Void) rethrows {
         let defaults = UserDefaults.standard
         var saved: [String: Any] = [:]
         for key in defaultsKeys {
@@ -47,12 +48,12 @@ final class PowerAndScannerOptimizationTests: XCTestCase {
                 }
             }
         }
-        try await body()
+        try body()
     }
 
     @MainActor
-    func testPowerEventsSuspendAndResumeSamplingTimer() async {
-        await withPreservedUserDefaults {
+    func testPowerEventsSuspendAndResumeSamplingTimer() {
+        withPreservedUserDefaults {
             let state = AppState()
             defer { state.stop() }
 
@@ -86,8 +87,8 @@ final class PowerAndScannerOptimizationTests: XCTestCase {
     }
 
     @MainActor
-    func testMenuBarDisplaySnapshotSuppressesRedundantUpdates() async {
-        await withPreservedUserDefaults {
+    func testMenuBarDisplaySnapshotSuppressesRedundantUpdates() {
+        withPreservedUserDefaults {
             let state = AppState()
             defer { state.stop() }
 
@@ -136,8 +137,8 @@ final class PowerAndScannerOptimizationTests: XCTestCase {
     }
 
     @MainActor
-    func testIdleObservationGatingFlushesOnExpandedUIReveal() async {
-        await withPreservedUserDefaults {
+    func testIdleObservationGatingFlushesOnExpandedUIReveal() {
+        withPreservedUserDefaults {
             let state = AppState()
             defer { state.stop() }
 
@@ -246,10 +247,11 @@ final class PowerAndScannerOptimizationTests: XCTestCase {
         }
 
         guard let d1 = result.root.children.first(where: { $0.name == "d1" }),
-              let d2 = d1.children.first(where: { $0.name == "d2" }),
-              let d3 = d2.children.first(where: { $0.name == "d3" }),
-              let d4 = d3.children.first(where: { $0.name == "d4" }),
-              let d5 = d4.children.first(where: { $0.name == "d5" }) else {
+            let d2 = d1.children.first(where: { $0.name == "d2" }),
+            let d3 = d2.children.first(where: { $0.name == "d3" }),
+            let d4 = d3.children.first(where: { $0.name == "d4" }),
+            let d5 = d4.children.first(where: { $0.name == "d5" })
+        else {
             XCTFail("Faltan nodos hasta profundidad 5")
             return
         }
