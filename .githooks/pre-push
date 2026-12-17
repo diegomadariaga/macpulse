@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+
+echo "→ [pre-push] Ejecutando pruebas de MacPulse..."
+if ! "$ROOT_DIR/scripts/run_tests.sh"; then
+    echo "✗ [pre-push] Las pruebas fallaron. Push cancelado." >&2
+    exit 1
+fi

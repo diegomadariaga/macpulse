@@ -29,6 +29,7 @@ swiftc -Onone -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
 
 cat > "$TEST_DIR/TestMain.swift" <<'EOF'
 import Foundation
+import Observation
 import MacPulseCore
 
 func assertTrue(_ cond: Bool, _ msg: String) {
@@ -181,6 +182,191 @@ struct MacPulseTestRunner {
         assertTrue(appLaunchService.currentStatus == .notRegistered, "LaunchAgent unregistered")
         assertTrue(!FileManager.default.fileExists(atPath: appLaunchService.plistURL.path), "LaunchAgent plist removed")
         print("✓ LaunchAtLoginTests: creación, estado y borrado de LaunchAgent OK")
+
+        // 12-13. OPT-01 y OPT-02 (Energía, suspensión del timer, supresión de menú y @Observable en reposo)
+        let savedKeys = [
+            "macpulse.menubar.showNetwork",
+            "macpulse.menubar.showCPU",
+            "macpulse.menubar.showGPU",
+            "macpulse.menubar.showMemory",
+            "macpulse.menubar.showDisk",
+            "macpulse.network.speedUnit"
+        ]
+        var defaultsBackup: [String: Any] = [:]
+        for key in savedKeys {
+            if let value = UserDefaults.standard.object(forKey: key) {
+                defaultsBackup[key] = value
+            }
+        }
+        defer {
+            for key in savedKeys {
+                if let value = defaultsBackup[key] {
+                    UserDefaults.standard.set(value, forKey: key)
+                } else {
+                    UserDefaults.standard.removeObject(forKey: key)
+                }
+            }
+        }
+
+        await MainActor.run {
+            let state = AppState()
+            defer { state.stop() }
+
+            state.menuBarConfig = MenuBarConfig(showNetwork: true, showCPU: true)
+            state.networkSpeedUnit = .bytes
+            state.start()
+            assertTrue(!state.isSamplingSuspended && state.isTimerActive, "Timer active after start")
+
+            state.handleSystemPowerEvent(.screensDidSleep)
+            assertTrue(state.isSamplingSuspended && !state.isTimerActive, "Timer suspended on screensDidSleep")
+
+            state.handleSystemPowerEvent(.willSleep)
+            state.handleSystemPowerEvent(.didWake)
+            assertTrue(state.isSamplingSuspended && !state.isTimerActive, "Timer stays suspended on Dark Wake")
+
+            state.handleSystemPowerEvent(.screensDidWake)
+            assertTrue(!state.isSamplingSuspended && state.isTimerActive, "Timer resumed on screensDidWake")
+
+            state.handleSystemPowerEvent(.sessionDidResignActive)
+            assertTrue(state.isSamplingSuspended && !state.isTimerActive, "Timer suspended on session resign")
+
+            state.handleSystemPowerEvent(.sessionDidBecomeActive)
+            assertTrue(!state.isSamplingSuspended && state.isTimerActive, "Timer resumed on session active")
+
+            var menuUpdates = 0
+            state.onMenuBarNeedsUpdate = { menuUpdates += 1 }
+
+            state.network = NetworkMetrics(
+                downloadBytesPerSec: 10.01 * 1024 * 1024,
+                uploadBytesPerSec: 0,
+                sessionDownloadBytes: 0,
+                sessionUploadBytes: 0,
+                primaryInterfaceName: "en0",
+                primaryInterfaceDisplayName: "Wi-Fi",
+                localIPAddress: nil,
+                interfaces: []
+            )
+            state.cpu = CPUMetrics(totalUsage: 12.1, userUsage: 10, systemUsage: 2.1, idleUsage: 87.9, cores: [], performanceCoreCount: 0, efficiencyCoreCount: 0)
+            state.syncMenuBarAppearanceIfNeeded()
+            assertTrue(menuUpdates == 1, "Initial menu bar render fires once")
+
+            state.network = NetworkMetrics(
+                downloadBytesPerSec: 10.04 * 1024 * 1024,
+                uploadBytesPerSec: 0,
+                sessionDownloadBytes: 100,
+                sessionUploadBytes: 0,
+                primaryInterfaceName: "en0",
+                primaryInterfaceDisplayName: "Wi-Fi",
+                localIPAddress: nil,
+                interfaces: []
+            )
+            state.cpu = CPUMetrics(totalUsage: 12.4, userUsage: 10, systemUsage: 2.4, idleUsage: 87.6, cores: [], performanceCoreCount: 0, efficiencyCoreCount: 0)
+            state.syncMenuBarAppearanceIfNeeded()
+            assertTrue(menuUpdates == 1, "Unchanged menu bar display suppresses redraw")
+
+            state.cpu = CPUMetrics(totalUsage: 13.0, userUsage: 10, systemUsage: 3.0, idleUsage: 87.0, cores: [], performanceCoreCount: 0, efficiencyCoreCount: 0)
+            state.syncMenuBarAppearanceIfNeeded()
+            assertTrue(menuUpdates == 2, "Visible CPU percent change triggers menu bar update")
+
+            final class ChangeFlag: @unchecked Sendable {
+                private let lock = NSLock()
+                private var triggered = false
+                var value: Bool {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    return triggered
+                }
+                func mark() {
+                    lock.lock()
+                    triggered = true
+                    lock.unlock()
+                }
+            }
+
+            let observedInIdle = ChangeFlag()
+            withObservationTracking {
+                _ = state.cpu
+                _ = state.cpuHistory
+            } onChange: {
+                observedInIdle.mark()
+            }
+
+            state.cpu = CPUMetrics(totalUsage: 42.0, userUsage: 30, systemUsage: 12, idleUsage: 58, cores: [], performanceCoreCount: 0, efficiencyCoreCount: 0)
+            var hist = state.cpuHistory
+            hist.append(42.0)
+            state.cpuHistory = hist
+            assertTrue(!observedInIdle.value, "@Observable suppressed when expanded UI is inactive")
+
+            state.isDetailWindowVisible = true
+            assertTrue(observedInIdle.value, "Pending @Observable mutations flushed when detail window becomes visible")
+        }
+        print("✓ Power & MenuBar Optimization Tests (OPT-01 / OPT-02) OK")
+
+        // 14. OPT-03 (DiskScanner getattrlistbulk: top-120 min-heap, profundidad > 5, paralelismo y symlinks)
+        let opt3Dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macpulse-opt03-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: opt3Dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: opt3Dir) }
+
+        let manyDir = opt3Dir.appendingPathComponent("many-files", isDirectory: true)
+        try FileManager.default.createDirectory(at: manyDir, withIntermediateDirectories: true)
+        let smallChunk = Data(repeating: 0x01, count: 4 * 1024)
+        for i in 0..<140 {
+            try smallChunk.write(to: manyDir.appendingPathComponent(String(format: "small-%03d.bin", i)))
+        }
+        for i in 0..<10 {
+            try Data(repeating: 0xFF, count: (32 + i * 8) * 1024)
+                .write(to: manyDir.appendingPathComponent(String(format: "big-%02d.bin", i)))
+        }
+
+        var deepDir = opt3Dir.appendingPathComponent("deep-tree", isDirectory: true)
+        for level in 1...6 {
+            deepDir = deepDir.appendingPathComponent("lvl-\(level)", isDirectory: true)
+        }
+        try FileManager.default.createDirectory(at: deepDir, withIntermediateDirectories: true)
+        try Data(repeating: 0x77, count: 256 * 1024).write(to: deepDir.appendingPathComponent("deep-payload.bin"))
+
+        for branch in 1...4 {
+            let bDir = opt3Dir.appendingPathComponent("branch-\(branch)", isDirectory: true)
+            try FileManager.default.createDirectory(at: bDir, withIntermediateDirectories: true)
+            for sub in 1...3 {
+                let sDir = bDir.appendingPathComponent("sub-\(sub)", isDirectory: true)
+                try FileManager.default.createDirectory(at: sDir, withIntermediateDirectories: true)
+                try Data(repeating: UInt8(branch), count: 8 * 1024).write(to: sDir.appendingPathComponent("item.dat"))
+            }
+        }
+
+        try FileManager.default.createSymbolicLink(
+            at: opt3Dir.appendingPathComponent("loop-link"),
+            withDestinationURL: opt3Dir
+        )
+
+        let opt3Res = try await scanner.scan(rootURL: opt3Dir) { _ in }
+        guard let manyNode = opt3Res.root.children.first(where: { $0.name == "many-files" }) else {
+            assertTrue(false, "many-files missing")
+            return
+        }
+        assertTrue(manyNode.children.count == 120, "Top-K retains 120 children")
+        assertTrue(manyNode.itemCount == 150, "All 150 files counted")
+        assertTrue(manyNode.children.first?.name == "big-09.bin", "Largest file first")
+        for idx in 1..<manyNode.children.count {
+            assertTrue(manyNode.children[idx - 1].sizeBytes >= manyNode.children[idx].sizeBytes, "Descending sort")
+        }
+
+        guard let deepNode = opt3Res.root.children.first(where: { $0.name == "deep-tree" }) else {
+            assertTrue(false, "deep-tree missing")
+            return
+        }
+        assertTrue(deepNode.sizeBytes >= 256 * 1024, "Deep payload (> depth 5) included in totals")
+        var depthCursor: DiskNode? = deepNode
+        var retainedDepth = 1
+        while let next = depthCursor?.children.first {
+            depthCursor = next
+            retainedDepth += 1
+        }
+        assertTrue(retainedDepth == 5, "Retained tree capped at depth 5 (got \(retainedDepth))")
+        assertTrue(!opt3Res.root.children.contains(where: { $0.name == "loop-link" }), "Cyclic symlink ignored")
+        print("✓ DiskScanner Optimization Tests (OPT-03: getattrlistbulk, top-120, depth > 5, paralelismo, symlinks) OK")
 
         print("\n✅ Todas las pruebas pasaron correctamente.")
     }

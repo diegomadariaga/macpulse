@@ -28,26 +28,375 @@ public struct MenuBarConfig: Sendable, Equatable {
     }
 }
 
+public enum SystemPowerEvent: Sendable {
+    case screensDidSleep
+    case screensDidWake
+    case willSleep
+    case didWake
+    case sessionDidResignActive
+    case sessionDidBecomeActive
+}
+
+public struct MenuBarDisplaySnapshot: Equatable, Sendable {
+    public struct SpeedKey: Equatable, Sendable {
+        public let tier: UInt8
+        public let scaledValue: Int
+
+        public static func from(_ bytesPerSec: Double, unit: NetworkSpeedUnit) -> SpeedKey {
+            let clamped = bytesPerSec.isFinite ? max(0, bytesPerSec) : 0
+            switch unit {
+            case .bytes:
+                if clamped < 1024 {
+                    return SpeedKey(tier: 0, scaledValue: safeRoundedInt(clamped))
+                } else if clamped < 1024 * 1024 {
+                    let kb = clamped / 1024.0
+                    if kb >= 10 {
+                        return SpeedKey(tier: 1, scaledValue: safeRoundedInt(kb))
+                    } else {
+                        return SpeedKey(tier: 2, scaledValue: safeRoundedInt(kb * 10.0))
+                    }
+                } else if clamped < 1024 * 1024 * 1024 {
+                    let mb = clamped / (1024.0 * 1024.0)
+                    if mb >= 100 {
+                        return SpeedKey(tier: 3, scaledValue: safeRoundedInt(mb))
+                    } else if mb >= 10 {
+                        return SpeedKey(tier: 4, scaledValue: safeRoundedInt(mb * 10.0))
+                    } else {
+                        return SpeedKey(tier: 5, scaledValue: safeRoundedInt(mb * 100.0))
+                    }
+                } else {
+                    let gb = clamped / (1024.0 * 1024.0 * 1024.0)
+                    return SpeedKey(tier: 6, scaledValue: safeRoundedInt(gb * 100.0))
+                }
+            case .bits:
+                let bits = clamped * 8.0
+                if bits < 1000 {
+                    return SpeedKey(tier: 10, scaledValue: safeRoundedInt(bits))
+                } else if bits < 1_000_000 {
+                    let kb = bits / 1000.0
+                    if kb >= 10 {
+                        return SpeedKey(tier: 11, scaledValue: safeRoundedInt(kb))
+                    } else {
+                        return SpeedKey(tier: 12, scaledValue: safeRoundedInt(kb * 10.0))
+                    }
+                } else if bits < 1_000_000_000 {
+                    let mb = bits / 1_000_000.0
+                    if mb >= 100 {
+                        return SpeedKey(tier: 13, scaledValue: safeRoundedInt(mb))
+                    } else if mb >= 10 {
+                        return SpeedKey(tier: 14, scaledValue: safeRoundedInt(mb * 10.0))
+                    } else {
+                        return SpeedKey(tier: 15, scaledValue: safeRoundedInt(mb * 100.0))
+                    }
+                } else {
+                    let gb = bits / 1_000_000_000.0
+                    return SpeedKey(tier: 16, scaledValue: safeRoundedInt(gb * 100.0))
+                }
+            }
+        }
+
+        private static func safeRoundedInt(_ value: Double) -> Int {
+            guard value.isFinite else { return 0 }
+            let bounded = min(Double(Int.max / 2), max(0, value))
+            return Int(bounded.rounded(.toNearestOrEven))
+        }
+    }
+
+    public let config: MenuBarConfig
+    public let networkSpeedUnit: NetworkSpeedUnit
+    public let downSpeed: SpeedKey?
+    public let upSpeed: SpeedKey?
+    public let cpuPercent: Int?
+    public let gpuPercent: Int?
+    public let memoryPercent: Int?
+    public let diskPercent: Int?
+
+    public init(
+        config: MenuBarConfig,
+        unit: NetworkSpeedUnit,
+        network: NetworkMetrics,
+        cpu: CPUMetrics,
+        gpu: GPUMetrics,
+        memory: MemoryMetrics,
+        storage: StorageMetrics
+    ) {
+        self.config = config
+        self.networkSpeedUnit = unit
+        self.downSpeed = config.showNetwork ? SpeedKey.from(network.downloadBytesPerSec, unit: unit) : nil
+        self.upSpeed = config.showNetwork ? SpeedKey.from(network.uploadBytesPerSec, unit: unit) : nil
+        self.cpuPercent = config.showCPU ? Self.percentKey(cpu.totalUsage) : nil
+        self.gpuPercent = config.showGPU ? Self.percentKey(gpu.deviceUtilization) : nil
+        self.memoryPercent = config.showMemory ? Self.percentKey(memory.usagePercent) : nil
+        if config.showDisk {
+            self.diskPercent = storage.rootVolume.map { Self.percentKey($0.usagePercent) } ?? -1
+        } else {
+            self.diskPercent = nil
+        }
+    }
+
+    private static func percentKey(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        let clamped = min(100, max(0, value))
+        return Int(clamped.rounded(.toNearestOrEven))
+    }
+}
+
 @MainActor
 @Observable
 public final class AppState {
+    private struct PendingObservations: OptionSet {
+        let rawValue: UInt16
+        static let network = PendingObservations(rawValue: 1 << 0)
+        static let networkHistory = PendingObservations(rawValue: 1 << 1)
+        static let cpu = PendingObservations(rawValue: 1 << 2)
+        static let cpuHistory = PendingObservations(rawValue: 1 << 3)
+        static let gpu = PendingObservations(rawValue: 1 << 4)
+        static let gpuHistory = PendingObservations(rawValue: 1 << 5)
+        static let memory = PendingObservations(rawValue: 1 << 6)
+        static let memoryHistory = PendingObservations(rawValue: 1 << 7)
+        static let storage = PendingObservations(rawValue: 1 << 8)
+        static let diskHistory = PendingObservations(rawValue: 1 << 9)
+        static let topCPUProcesses = PendingObservations(rawValue: 1 << 10)
+        static let topMemoryProcesses = PendingObservations(rawValue: 1 << 11)
+    }
+
+    // MARK: - Almacenamiento interno (evita mutaciones @Observable en reposo cuando !isExpandedUIActive)
+    @ObservationIgnored private var _network: NetworkMetrics = .empty
+    @ObservationIgnored private var _cpu: CPUMetrics = .empty
+    @ObservationIgnored private var _gpu: GPUMetrics = .empty
+    @ObservationIgnored private var _memory: MemoryMetrics = .empty
+    @ObservationIgnored private var _storage: StorageMetrics = .empty
+    @ObservationIgnored private var _topCPUProcesses: [ProcessSample] = []
+    @ObservationIgnored private var _topMemoryProcesses: [ProcessSample] = []
+
+    @ObservationIgnored private var _networkDownloadHistory = RingBuffer<Double>(capacity: 60)
+    @ObservationIgnored private var _networkUploadHistory = RingBuffer<Double>(capacity: 60)
+    @ObservationIgnored private var _cpuHistory = RingBuffer<Double>(capacity: 60)
+    @ObservationIgnored private var _gpuHistory = RingBuffer<Double>(capacity: 60)
+    @ObservationIgnored private var _memoryHistory = RingBuffer<Double>(capacity: 60)
+    @ObservationIgnored private var _diskReadHistory = RingBuffer<Double>(capacity: 60)
+    @ObservationIgnored private var _diskWriteHistory = RingBuffer<Double>(capacity: 60)
+    @ObservationIgnored private var pendingObservations: PendingObservations = []
+    @ObservationIgnored private var lastMenuBarSnapshot: MenuBarDisplaySnapshot?
+
     // MARK: - Métricas actuales
-    public var network: NetworkMetrics = .empty
-    public var cpu: CPUMetrics = .empty
-    public var gpu: GPUMetrics = .empty
-    public var memory: MemoryMetrics = .empty
-    public var storage: StorageMetrics = .empty
-    public var topCPUProcesses: [ProcessSample] = []
-    public var topMemoryProcesses: [ProcessSample] = []
+    public var network: NetworkMetrics {
+        get {
+            access(keyPath: \.network)
+            return _network
+        }
+        set {
+            guard _network != newValue else { return }
+            if isExpandedUIActive {
+                withMutation(keyPath: \.network) { _network = newValue }
+            } else {
+                _network = newValue
+                pendingObservations.insert(.network)
+            }
+        }
+    }
+
+    public var cpu: CPUMetrics {
+        get {
+            access(keyPath: \.cpu)
+            return _cpu
+        }
+        set {
+            guard _cpu != newValue else { return }
+            if isExpandedUIActive {
+                withMutation(keyPath: \.cpu) { _cpu = newValue }
+            } else {
+                _cpu = newValue
+                pendingObservations.insert(.cpu)
+            }
+        }
+    }
+
+    public var gpu: GPUMetrics {
+        get {
+            access(keyPath: \.gpu)
+            return _gpu
+        }
+        set {
+            guard _gpu != newValue else { return }
+            if isExpandedUIActive {
+                withMutation(keyPath: \.gpu) { _gpu = newValue }
+            } else {
+                _gpu = newValue
+                pendingObservations.insert(.gpu)
+            }
+        }
+    }
+
+    public var memory: MemoryMetrics {
+        get {
+            access(keyPath: \.memory)
+            return _memory
+        }
+        set {
+            guard _memory != newValue else { return }
+            if isExpandedUIActive {
+                withMutation(keyPath: \.memory) { _memory = newValue }
+            } else {
+                _memory = newValue
+                pendingObservations.insert(.memory)
+            }
+        }
+    }
+
+    public var storage: StorageMetrics {
+        get {
+            access(keyPath: \.storage)
+            return _storage
+        }
+        set {
+            guard _storage != newValue else { return }
+            if isExpandedUIActive {
+                withMutation(keyPath: \.storage) { _storage = newValue }
+            } else {
+                _storage = newValue
+                pendingObservations.insert(.storage)
+            }
+        }
+    }
+
+    public var topCPUProcesses: [ProcessSample] {
+        get {
+            access(keyPath: \.topCPUProcesses)
+            return _topCPUProcesses
+        }
+        set {
+            guard _topCPUProcesses != newValue else { return }
+            if isExpandedUIActive {
+                withMutation(keyPath: \.topCPUProcesses) { _topCPUProcesses = newValue }
+            } else {
+                _topCPUProcesses = newValue
+                pendingObservations.insert(.topCPUProcesses)
+            }
+        }
+    }
+
+    public var topMemoryProcesses: [ProcessSample] {
+        get {
+            access(keyPath: \.topMemoryProcesses)
+            return _topMemoryProcesses
+        }
+        set {
+            guard _topMemoryProcesses != newValue else { return }
+            if isExpandedUIActive {
+                withMutation(keyPath: \.topMemoryProcesses) { _topMemoryProcesses = newValue }
+            } else {
+                _topMemoryProcesses = newValue
+                pendingObservations.insert(.topMemoryProcesses)
+            }
+        }
+    }
 
     // MARK: - Historial (60 muestras = 1 minuto a 1 Hz)
-    public var networkDownloadHistory = RingBuffer<Double>(capacity: 60)
-    public var networkUploadHistory = RingBuffer<Double>(capacity: 60)
-    public var cpuHistory = RingBuffer<Double>(capacity: 60)
-    public var gpuHistory = RingBuffer<Double>(capacity: 60)
-    public var memoryHistory = RingBuffer<Double>(capacity: 60)
-    public var diskReadHistory = RingBuffer<Double>(capacity: 60)
-    public var diskWriteHistory = RingBuffer<Double>(capacity: 60)
+    public var networkDownloadHistory: RingBuffer<Double> {
+        get {
+            access(keyPath: \.networkDownloadHistory)
+            return _networkDownloadHistory
+        }
+        set {
+            if isExpandedUIActive {
+                withMutation(keyPath: \.networkDownloadHistory) { _networkDownloadHistory = newValue }
+            } else {
+                _networkDownloadHistory = newValue
+                pendingObservations.insert(.networkHistory)
+            }
+        }
+    }
+
+    public var networkUploadHistory: RingBuffer<Double> {
+        get {
+            access(keyPath: \.networkUploadHistory)
+            return _networkUploadHistory
+        }
+        set {
+            if isExpandedUIActive {
+                withMutation(keyPath: \.networkUploadHistory) { _networkUploadHistory = newValue }
+            } else {
+                _networkUploadHistory = newValue
+                pendingObservations.insert(.networkHistory)
+            }
+        }
+    }
+
+    public var cpuHistory: RingBuffer<Double> {
+        get {
+            access(keyPath: \.cpuHistory)
+            return _cpuHistory
+        }
+        set {
+            if isExpandedUIActive {
+                withMutation(keyPath: \.cpuHistory) { _cpuHistory = newValue }
+            } else {
+                _cpuHistory = newValue
+                pendingObservations.insert(.cpuHistory)
+            }
+        }
+    }
+
+    public var gpuHistory: RingBuffer<Double> {
+        get {
+            access(keyPath: \.gpuHistory)
+            return _gpuHistory
+        }
+        set {
+            if isExpandedUIActive {
+                withMutation(keyPath: \.gpuHistory) { _gpuHistory = newValue }
+            } else {
+                _gpuHistory = newValue
+                pendingObservations.insert(.gpuHistory)
+            }
+        }
+    }
+
+    public var memoryHistory: RingBuffer<Double> {
+        get {
+            access(keyPath: \.memoryHistory)
+            return _memoryHistory
+        }
+        set {
+            if isExpandedUIActive {
+                withMutation(keyPath: \.memoryHistory) { _memoryHistory = newValue }
+            } else {
+                _memoryHistory = newValue
+                pendingObservations.insert(.memoryHistory)
+            }
+        }
+    }
+
+    public var diskReadHistory: RingBuffer<Double> {
+        get {
+            access(keyPath: \.diskReadHistory)
+            return _diskReadHistory
+        }
+        set {
+            if isExpandedUIActive {
+                withMutation(keyPath: \.diskReadHistory) { _diskReadHistory = newValue }
+            } else {
+                _diskReadHistory = newValue
+                pendingObservations.insert(.diskHistory)
+            }
+        }
+    }
+
+    public var diskWriteHistory: RingBuffer<Double> {
+        get {
+            access(keyPath: \.diskWriteHistory)
+            return _diskWriteHistory
+        }
+        set {
+            if isExpandedUIActive {
+                withMutation(keyPath: \.diskWriteHistory) { _diskWriteHistory = newValue }
+            } else {
+                _diskWriteHistory = newValue
+                pendingObservations.insert(.diskHistory)
+            }
+        }
+    }
 
     // MARK: - Configuración de barra de menú
     public var menuBarConfig: MenuBarConfig {
@@ -58,33 +407,35 @@ public final class AppState {
         didSet {
             guard networkSpeedUnit != oldValue else { return }
             UserDefaults.standard.set(networkSpeedUnit.rawValue, forKey: DefaultsKey.networkSpeedUnit)
-            onMenuBarNeedsUpdate?()
+            notifyMenuBarIfNeeded(force: true)
         }
     }
 
-    // MARK: - Visibilidad para ahorro inteligente
-    public var isPopoverVisible: Bool = false {
+    // MARK: - Visibilidad y energía para ahorro inteligente
+    @ObservationIgnored public var isPopoverVisible: Bool = false {
         didSet {
             guard isPopoverVisible != oldValue else { return }
             syncSamplingPlan()
             if isPopoverVisible {
+                flushPendingObservationsIfNeeded()
                 launchAtLogin.refresh()
                 triggerImmediateSample(forceVolumeRefresh: true)
             }
         }
     }
 
-    public var isDetailWindowVisible: Bool = false {
+    @ObservationIgnored public var isDetailWindowVisible: Bool = false {
         didSet {
             guard isDetailWindowVisible != oldValue else { return }
             syncSamplingPlan()
             if isDetailWindowVisible {
+                flushPendingObservationsIfNeeded()
                 triggerImmediateSample(forceVolumeRefresh: true)
             }
         }
     }
 
-    public var needsProcessSampling: Bool = false {
+    @ObservationIgnored public var needsProcessSampling: Bool = false {
         didSet {
             guard needsProcessSampling != oldValue else { return }
             syncSamplingPlan()
@@ -94,8 +445,20 @@ public final class AppState {
         }
     }
 
+    @ObservationIgnored private var isScreenAsleep: Bool = false
+    @ObservationIgnored private var isSystemAsleep: Bool = false
+    @ObservationIgnored private var isSessionInactive: Bool = false
+
     public var isExpandedUIActive: Bool {
         isPopoverVisible || isDetailWindowVisible
+    }
+
+    public var isSamplingSuspended: Bool {
+        isScreenAsleep || isSystemAsleep || isSessionInactive
+    }
+
+    public var isTimerActive: Bool {
+        coordinator.isTimerActive
     }
 
     // MARK: - Escáner de carpetas grandes
@@ -109,7 +472,7 @@ public final class AppState {
     public let updater = UpdateController()
 
     // MARK: - Callback para actualizar el NSStatusItem sin polling extra
-    public var onMenuBarNeedsUpdate: (() -> Void)?
+    @ObservationIgnored public var onMenuBarNeedsUpdate: (() -> Void)?
 
     // MARK: - Motores privados
     private let networkMonitor = NetworkMonitor()
@@ -123,27 +486,41 @@ public final class AppState {
     private let samplingQueue = DispatchQueue(label: "com.macpulse.sampler", qos: .utility)
     private let coordinator = SamplerCoordinator()
     private var scanTask: Task<Void, Never>?
-    private var volumeObservers: [NSObjectProtocol] = []
+    @ObservationIgnored nonisolated(unsafe) private var workspaceObservers: [NSObjectProtocol] = []
+    @ObservationIgnored private let workspaceNotificationCenter = NSWorkspace.shared.notificationCenter
 
     private struct SamplingPlan: Sendable, Equatable {
         var expanded: Bool
         var needsProcesses: Bool
         var config: MenuBarConfig
+        var suspended: Bool
 
         var hasAnyWork: Bool {
-            expanded || config.hasAnyEnabled
+            !suspended && (expanded || config.hasAnyEnabled)
         }
     }
 
     private final class SamplerCoordinator: @unchecked Sendable {
         private let lock = NSLock()
-        private var plan = SamplingPlan(expanded: false, needsProcesses: false, config: MenuBarConfig())
+        private var plan = SamplingPlan(expanded: false, needsProcesses: false, config: MenuBarConfig(), suspended: false)
         private var timer: DispatchSourceTimer?
         private var isTimerResumed = false
         private var isRunning = false
         private var isSamplingInFlight = false
         private var tickCount: Int = 0
         private var hasProcessSnapshot = false
+
+        var isTimerActive: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return isTimerResumed
+        }
+
+        var isRunningState: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return isRunning
+        }
 
         func updatePlan(_ newPlan: SamplingPlan) {
             lock.lock()
@@ -242,8 +619,41 @@ public final class AppState {
     public init() {
         self.menuBarConfig = Self.loadMenuBarConfig()
         self.networkSpeedUnit = Self.loadNetworkSpeedUnit()
-        observeVolumeChanges()
+        observeWorkspaceEvents()
         syncSamplingPlan()
+    }
+
+    deinit {
+        coordinator.stop()
+        for observer in workspaceObservers {
+            workspaceNotificationCenter.removeObserver(observer)
+        }
+    }
+
+    public func handleSystemPowerEvent(_ event: SystemPowerEvent) {
+        let wasSuspended = isSamplingSuspended
+        switch event {
+        case .screensDidSleep:
+            isScreenAsleep = true
+        case .screensDidWake:
+            isScreenAsleep = false
+        case .willSleep:
+            isSystemAsleep = true
+        case .didWake:
+            isSystemAsleep = false
+        case .sessionDidResignActive:
+            isSessionInactive = true
+        case .sessionDidBecomeActive:
+            isSessionInactive = false
+        }
+
+        let isNowSuspended = isSamplingSuspended
+        guard isNowSuspended != wasSuspended else { return }
+
+        syncSamplingPlan()
+        if !isNowSuspended, coordinator.isRunningState, (isExpandedUIActive || menuBarConfig.hasAnyEnabled) {
+            triggerImmediateSample(forceVolumeRefresh: true)
+        }
     }
 
     public func start() {
@@ -419,21 +829,25 @@ public final class AppState {
         guard menuBarConfig.hasAnyEnabled else { return nil }
         var parts: [String] = []
         if menuBarConfig.showNetwork {
-            parts.append("↓\(Formatting.compactSpeed(network.downloadBytesPerSec, unit: networkSpeedUnit)) ↑\(Formatting.compactSpeed(network.uploadBytesPerSec, unit: networkSpeedUnit))")
+            parts.append("↓\(Formatting.compactSpeed(_network.downloadBytesPerSec, unit: networkSpeedUnit)) ↑\(Formatting.compactSpeed(_network.uploadBytesPerSec, unit: networkSpeedUnit))")
         }
         if menuBarConfig.showCPU {
-            parts.append("CPU \(Formatting.percent(cpu.totalUsage))")
+            parts.append("CPU \(Formatting.percent(_cpu.totalUsage))")
         }
         if menuBarConfig.showGPU {
-            parts.append("GPU \(Formatting.percent(gpu.deviceUtilization))")
+            parts.append("GPU \(Formatting.percent(_gpu.deviceUtilization))")
         }
         if menuBarConfig.showMemory {
-            parts.append("RAM \(Formatting.percent(memory.usagePercent))")
+            parts.append("RAM \(Formatting.percent(_memory.usagePercent))")
         }
-        if menuBarConfig.showDisk, let root = storage.rootVolume {
+        if menuBarConfig.showDisk, let root = _storage.rootVolume {
             parts.append("SSD \(Formatting.percent(root.usagePercent))")
         }
         return parts.isEmpty ? nil : parts.joined(separator: "  ")
+    }
+
+    public func syncMenuBarAppearanceIfNeeded() {
+        notifyMenuBarIfNeeded(force: false)
     }
 
     // MARK: - Muestreo inteligente
@@ -451,8 +865,70 @@ public final class AppState {
         coordinator.updatePlan(SamplingPlan(
             expanded: isExpandedUIActive,
             needsProcesses: needsProcessSampling,
-            config: menuBarConfig
+            config: menuBarConfig,
+            suspended: isSamplingSuspended
         ))
+    }
+
+    private func notifyMenuBarIfNeeded(force: Bool = false) {
+        let snapshot = MenuBarDisplaySnapshot(
+            config: menuBarConfig,
+            unit: networkSpeedUnit,
+            network: _network,
+            cpu: _cpu,
+            gpu: _gpu,
+            memory: _memory,
+            storage: _storage
+        )
+        if force || snapshot != lastMenuBarSnapshot {
+            lastMenuBarSnapshot = snapshot
+            onMenuBarNeedsUpdate?()
+        }
+    }
+
+    private func flushPendingObservationsIfNeeded() {
+        guard isExpandedUIActive, !pendingObservations.isEmpty else { return }
+        let pending = pendingObservations
+        pendingObservations = []
+
+        if pending.contains(.network) {
+            withMutation(keyPath: \.network) {}
+        }
+        if pending.contains(.networkHistory) {
+            withMutation(keyPath: \.networkDownloadHistory) {}
+            withMutation(keyPath: \.networkUploadHistory) {}
+        }
+        if pending.contains(.cpu) {
+            withMutation(keyPath: \.cpu) {}
+        }
+        if pending.contains(.cpuHistory) {
+            withMutation(keyPath: \.cpuHistory) {}
+        }
+        if pending.contains(.gpu) {
+            withMutation(keyPath: \.gpu) {}
+        }
+        if pending.contains(.gpuHistory) {
+            withMutation(keyPath: \.gpuHistory) {}
+        }
+        if pending.contains(.memory) {
+            withMutation(keyPath: \.memory) {}
+        }
+        if pending.contains(.memoryHistory) {
+            withMutation(keyPath: \.memoryHistory) {}
+        }
+        if pending.contains(.storage) {
+            withMutation(keyPath: \.storage) {}
+        }
+        if pending.contains(.diskHistory) {
+            withMutation(keyPath: \.diskReadHistory) {}
+            withMutation(keyPath: \.diskWriteHistory) {}
+        }
+        if pending.contains(.topCPUProcesses) {
+            withMutation(keyPath: \.topCPUProcesses) {}
+        }
+        if pending.contains(.topMemoryProcesses) {
+            withMutation(keyPath: \.topMemoryProcesses) {}
+        }
     }
 
     private nonisolated static func collectSample(
@@ -493,6 +969,8 @@ public final class AppState {
     }
 
     private func triggerImmediateSample(forceVolumeRefresh: Bool) {
+        guard !isSamplingSuspended else { return }
+
         let expanded = isExpandedUIActive
         let config = menuBarConfig
         let needNetwork = expanded || config.showNetwork
@@ -503,7 +981,7 @@ public final class AppState {
         let needProcesses = expanded && needsProcessSampling
 
         guard needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses else {
-            onMenuBarNeedsUpdate?()
+            notifyMenuBarIfNeeded()
             return
         }
 
@@ -546,41 +1024,128 @@ public final class AppState {
     }
 
     private func apply(_ payload: SamplePayload) {
+        let publish = isExpandedUIActive
+
         if let net = payload.network {
-            if network != net { network = net }
-            networkDownloadHistory.append(net.downloadBytesPerSec)
-            networkUploadHistory.append(net.uploadBytesPerSec)
+            if _network != net {
+                if publish {
+                    withMutation(keyPath: \.network) { _network = net }
+                } else {
+                    _network = net
+                    pendingObservations.insert(.network)
+                }
+            }
+            if publish {
+                withMutation(keyPath: \.networkDownloadHistory) {
+                    _networkDownloadHistory.append(net.downloadBytesPerSec)
+                }
+                withMutation(keyPath: \.networkUploadHistory) {
+                    _networkUploadHistory.append(net.uploadBytesPerSec)
+                }
+            } else {
+                _networkDownloadHistory.append(net.downloadBytesPerSec)
+                _networkUploadHistory.append(net.uploadBytesPerSec)
+                pendingObservations.insert(.networkHistory)
+            }
         }
         if let c = payload.cpu {
-            if cpu != c { cpu = c }
-            cpuHistory.append(c.totalUsage)
+            if _cpu != c {
+                if publish {
+                    withMutation(keyPath: \.cpu) { _cpu = c }
+                } else {
+                    _cpu = c
+                    pendingObservations.insert(.cpu)
+                }
+            }
+            if publish {
+                withMutation(keyPath: \.cpuHistory) {
+                    _cpuHistory.append(c.totalUsage)
+                }
+            } else {
+                _cpuHistory.append(c.totalUsage)
+                pendingObservations.insert(.cpuHistory)
+            }
         }
         if let g = payload.gpu {
-            if gpu != g { gpu = g }
-            gpuHistory.append(g.deviceUtilization)
+            if _gpu != g {
+                if publish {
+                    withMutation(keyPath: \.gpu) { _gpu = g }
+                } else {
+                    _gpu = g
+                    pendingObservations.insert(.gpu)
+                }
+            }
+            if publish {
+                withMutation(keyPath: \.gpuHistory) {
+                    _gpuHistory.append(g.deviceUtilization)
+                }
+            } else {
+                _gpuHistory.append(g.deviceUtilization)
+                pendingObservations.insert(.gpuHistory)
+            }
         }
         if let m = payload.memory {
-            if memory != m { memory = m }
-            memoryHistory.append(m.usagePercent)
+            if _memory != m {
+                if publish {
+                    withMutation(keyPath: \.memory) { _memory = m }
+                } else {
+                    _memory = m
+                    pendingObservations.insert(.memory)
+                }
+            }
+            if publish {
+                withMutation(keyPath: \.memoryHistory) {
+                    _memoryHistory.append(m.usagePercent)
+                }
+            } else {
+                _memoryHistory.append(m.usagePercent)
+                pendingObservations.insert(.memoryHistory)
+            }
         }
         if let s = payload.storage {
-            if storage != s { storage = s }
-            if isExpandedUIActive {
-                diskReadHistory.append(s.readBytesPerSec)
-                diskWriteHistory.append(s.writeBytesPerSec)
+            if _storage != s {
+                if publish {
+                    withMutation(keyPath: \.storage) { _storage = s }
+                } else {
+                    _storage = s
+                    pendingObservations.insert(.storage)
+                }
+            }
+            if publish {
+                withMutation(keyPath: \.diskReadHistory) {
+                    _diskReadHistory.append(s.readBytesPerSec)
+                }
+                withMutation(keyPath: \.diskWriteHistory) {
+                    _diskWriteHistory.append(s.writeBytesPerSec)
+                }
             }
         }
         if let p = payload.processes {
-            if topCPUProcesses != p.topCPU { topCPUProcesses = p.topCPU }
-            if topMemoryProcesses != p.topMemory { topMemoryProcesses = p.topMemory }
+            if _topCPUProcesses != p.topCPU {
+                if publish {
+                    withMutation(keyPath: \.topCPUProcesses) { _topCPUProcesses = p.topCPU }
+                } else {
+                    _topCPUProcesses = p.topCPU
+                    pendingObservations.insert(.topCPUProcesses)
+                }
+            }
+            if _topMemoryProcesses != p.topMemory {
+                if publish {
+                    withMutation(keyPath: \.topMemoryProcesses) { _topMemoryProcesses = p.topMemory }
+                } else {
+                    _topMemoryProcesses = p.topMemory
+                    pendingObservations.insert(.topMemoryProcesses)
+                }
+            }
         }
-        onMenuBarNeedsUpdate?()
+        notifyMenuBarIfNeeded()
     }
 
-    // MARK: - Observadores de volúmenes y persistencia
+    // MARK: - Observadores de workspace (volúmenes, energía y sesión) y persistencia
 
-    private func observeVolumeChanges() {
-        let center = NSWorkspace.shared.notificationCenter
+    private func observeWorkspaceEvents() {
+        let center = workspaceNotificationCenter
+
         let mountObs = center.addObserver(
             forName: NSWorkspace.didMountNotification,
             object: nil,
@@ -599,7 +1164,31 @@ public final class AppState {
                 self?.refreshVolumesNow()
             }
         }
-        volumeObservers = [mountObs, unmountObs]
+
+        let powerBindings: [(NSNotification.Name, SystemPowerEvent)] = [
+            (NSWorkspace.screensDidSleepNotification, .screensDidSleep),
+            (NSWorkspace.screensDidWakeNotification, .screensDidWake),
+            (NSWorkspace.willSleepNotification, .willSleep),
+            (NSWorkspace.didWakeNotification, .didWake),
+            (NSWorkspace.sessionDidResignActiveNotification, .sessionDidResignActive),
+            (NSWorkspace.sessionDidBecomeActiveNotification, .sessionDidBecomeActive)
+        ]
+
+        var observers: [NSObjectProtocol] = [mountObs, unmountObs]
+        observers.reserveCapacity(2 + powerBindings.count)
+        for (name, event) in powerBindings {
+            let token = center.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemPowerEvent(event)
+                }
+            }
+            observers.append(token)
+        }
+        workspaceObservers = observers
     }
 
     private static func loadNetworkSpeedUnit() -> NetworkSpeedUnit {
@@ -633,7 +1222,7 @@ public final class AppState {
         defaults.set(menuBarConfig.showMemory, forKey: DefaultsKey.showMemory)
         defaults.set(menuBarConfig.showDisk, forKey: DefaultsKey.showDisk)
         syncSamplingPlan()
-        onMenuBarNeedsUpdate?()
+        notifyMenuBarIfNeeded(force: true)
         if menuBarConfig.hasAnyEnabled {
             triggerImmediateSample(forceVolumeRefresh: false)
         }
