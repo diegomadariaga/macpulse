@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+CONFIG="$ROOT_DIR/.swift-format"
+
+# Recolectar únicamente archivos .swift en staging (agregados, copiados, modificados o renombrados)
+STAGED_SWIFT=()
+while IFS= read -r -d '' file; do
+    STAGED_SWIFT+=("$file")
+done < <(git diff --cached --name-only -z --diff-filter=ACMR -- '*.swift')
+
+if [[ ${#STAGED_SWIFT[@]} -eq 0 ]]; then
+    exit 0
+fi
+
+if ! xcrun --find swift-format >/dev/null 2>&1; then
+    echo "⚠ [pre-commit] swift-format no está disponible en este entorno; omitiendo lint." >&2
+    exit 0
+fi
+
+echo "→ [pre-commit] Validando estilo y lint con swift format en ${#STAGED_SWIFT[@]} archivo(s)..."
+
+FAILED=0
+for file in "${STAGED_SWIFT[@]}"; do
+    if ! git show ":$file" | swift format lint --strict --configuration "$CONFIG" --assume-filename "$file" -; then
+        FAILED=1
+    fi
+done
+
+if [[ $FAILED -ne 0 ]]; then
+    echo "" >&2
+    echo "✗ [pre-commit] Se encontraron problemas de formato/lint." >&2
+    echo "  Puedes formatear automáticamente con:" >&2
+    echo "    ./scripts/format.sh ${STAGED_SWIFT[*]}" >&2
+    exit 1
+fi
+
+echo "✓ [pre-commit] Formato y lint OK."
