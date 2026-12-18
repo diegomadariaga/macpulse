@@ -13,6 +13,10 @@ public final class NetworkMonitor: @unchecked Sendable {
     private var sessionInTotals: [String: UInt64] = [:]
     private var sessionOutTotals: [String: UInt64] = [:]
     private var lastSampleTime: CFAbsoluteTime?
+    private var rawCounters: [String: CounterSample] = [:]
+    private var ipAddresses: [String: String] = [:]
+    private var upInterfaces: Set<String> = []
+    private var ipBuffer = [UInt8](repeating: 0, count: Int(INET_ADDRSTRLEN))
 
     private let pathMonitor = NWPathMonitor()
     private let pathQueue = DispatchQueue(label: "com.macpulse.network.path")
@@ -22,7 +26,8 @@ public final class NetworkMonitor: @unchecked Sendable {
     public init() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
-            let primary = path.availableInterfaces.first(where: { path.usesInterfaceType($0.type) })
+            let primary =
+                path.availableInterfaces.first(where: { path.usesInterfaceType($0.type) })
                 ?? path.availableInterfaces.first
             self.lock.lock()
             self.activePrimaryInterfaceName = primary?.name
@@ -44,17 +49,15 @@ public final class NetworkMonitor: @unchecked Sendable {
         let elapsed = lastSampleTime.map { max(0.05, now - $0) }
         lastSampleTime = now
 
-        var rawCounters: [String: CounterSample] = [:]
-        var ipAddresses: [String: String] = [:]
-        var upFlags: [String: Bool] = [:]
+        rawCounters.removeAll(keepingCapacity: true)
+        ipAddresses.removeAll(keepingCapacity: true)
+        upInterfaces.removeAll(keepingCapacity: true)
 
         var ifaddrPointer: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddrPointer) == 0, let firstAddr = ifaddrPointer else {
             return .empty
         }
         defer { freeifaddrs(ifaddrPointer) }
-
-        var ipBuffer = [UInt8](repeating: 0, count: Int(INET_ADDRSTRLEN))
 
         var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
         while let current = ptr {
@@ -66,7 +69,7 @@ public final class NetworkMonitor: @unchecked Sendable {
                 let name = String(cString: namePtr)
                 let isUpAndRunning = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
                 if isUpAndRunning {
-                    upFlags[name] = true
+                    upInterfaces.insert(name)
                 }
                 if let addr = ifa.ifa_addr {
                     let family = Int32(addr.pointee.sa_family)
@@ -105,7 +108,7 @@ public final class NetworkMonitor: @unchecked Sendable {
         var hasPhysical = false
 
         for (name, counter) in rawCounters {
-            let isUp = upFlags[name] ?? false
+            let isUp = upInterfaces.contains(name)
             let ip = ipAddresses[name]
             let prev = previousCounters[name]
             previousCounters[name] = counter
@@ -169,7 +172,8 @@ public final class NetworkMonitor: @unchecked Sendable {
                 return lhs.name < rhs.name
             }
 
-            primarySnap = snapshots.first(where: { $0.name == activePrimaryInterfaceName })
+            primarySnap =
+                snapshots.first(where: { $0.name == activePrimaryInterfaceName })
                 ?? snapshots.first(where: { $0.ipAddress != nil && isPhysicalInterface($0.name) })
                 ?? snapshots.first
         } else {
@@ -199,7 +203,11 @@ public final class NetworkMonitor: @unchecked Sendable {
         if c0 == 0x75 /* u */ && ptr[1] == 0x74 /* t */ && ptr[2] == 0x75 /* u */ && ptr[3] == 0x6E /* n */ { return true }
         if c0 == 0x70 /* p */ {
             if ptr[1] == 0x70 /* p */ && ptr[2] == 0x70 /* p */ { return true }
-            if ptr[1] == 0x64 /* d */ && ptr[2] == 0x70 /* p */ && ptr[3] == 0x5F /* _ */ && ptr[4] == 0x69 /* i */ && ptr[5] == 0x70 /* p */ { return true }
+            if ptr[1] == 0x64 /* d */ && ptr[2] == 0x70 /* p */ && ptr[3] == 0x5F /* _ */ && ptr[4] == 0x69 /* i */
+                && ptr[5] == 0x70 /* p */
+            {
+                return true
+            }
         }
         return false
     }

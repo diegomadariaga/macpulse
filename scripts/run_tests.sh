@@ -29,8 +29,76 @@ swiftc -Onone -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
 
 cat > "$TEST_DIR/TestMain.swift" <<'EOF'
 import Foundation
+import CryptoKit
 import Observation
 import MacPulseCore
+
+final class ProgressRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Double] = []
+
+    func record(_ value: Double) {
+        lock.lock()
+        values.append(value)
+        lock.unlock()
+    }
+
+    func snapshot() -> [Double] {
+        lock.lock()
+        defer { lock.unlock() }
+        return values
+    }
+}
+
+final class ChunkedDownloadStubProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var stubPayload = Data()
+
+    static func setPayload(_ data: Data) {
+        lock.lock()
+        stubPayload = data
+        lock.unlock()
+    }
+
+    private static func currentPayload() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return stubPayload
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let payload = Self.currentPayload()
+        guard let url = request.url,
+              let response = HTTPURLResponse(
+                  url: url,
+                  statusCode: 200,
+                  httpVersion: "HTTP/1.1",
+                  headerFields: ["Content-Length": "\(payload.count)"]
+              ) else {
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        let chunkSize = max(1, payload.count / 5)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            var offset = 0
+            while offset < payload.count {
+                let end = min(offset + chunkSize, payload.count)
+                self.client?.urlProtocol(self, didLoad: payload[offset..<end])
+                offset = end
+                if offset < payload.count {
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+            }
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+}
 
 func assertTrue(_ cond: Bool, _ msg: String) {
     if !cond {
@@ -367,6 +435,80 @@ struct MacPulseTestRunner {
         assertTrue(retainedDepth == 5, "Retained tree capped at depth 5 (got \(retainedDepth))")
         assertTrue(!opt3Res.root.children.contains(where: { $0.name == "loop-link" }), "Cyclic symlink ignored")
         print("✓ DiskScanner Optimization Tests (OPT-03: getattrlistbulk, top-120, depth > 5, paralelismo, symlinks) OK")
+
+        // 13. OPT-04..OPT-07 (IOKit cache, RingBuffer RandomAccessCollection, buffer reuse, download progress + chunked SHA-256)
+        do {
+            let gpuRepeat = gpuMon.sample()
+            assertTrue(gpuRepeat.isAvailable == gpu.isAvailable, "GPU cached handle stable")
+            stoMon.invalidateBlockDriverCache()
+            let stoRepeat = stoMon.sample(forceVolumeRefresh: false)
+            assertTrue(stoRepeat.rootVolume != nil, "Storage cached driver refresh OK")
+
+            var rBuf = RingBuffer<Int>(capacity: 4)
+            for v in [10, 20, 30, 40, 50, 60] { rBuf.append(v) }
+            assertTrue(rBuf.count == 4 && rBuf.startIndex == 0 && rBuf.endIndex == 4, "RingBuffer RAC bounds")
+            assertTrue(rBuf[0] == 30 && rBuf[3] == 60, "RingBuffer RAC indexing after wrap")
+            assertTrue(Array(rBuf) == rBuf.elements, "RingBuffer RAC iteration matches elements")
+            assertTrue(rBuf.reversed() == [60, 50, 40, 30], "RingBuffer RAC reversed")
+            assertTrue(Array(rBuf[1..<3]) == [40, 50], "RingBuffer RAC slice")
+            rBuf.append(70)
+            rBuf.append(80)
+            assertTrue(Array(rBuf) == [50, 60, 70, 80], "RingBuffer RAC exact wrap to head 0")
+
+            for _ in 0..<32 {
+                _ = procMon.sample(topCount: 5)
+            }
+            let netRepeat = netMon.sample(includeDetails: true)
+            assertTrue(netRepeat.downloadBytesPerSec >= 0 && netRepeat.uploadBytesPerSec >= 0, "Network reused buffers OK")
+
+            let shaTempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("macpulse-sha256-opt07-\(UUID().uuidString).bin")
+            defer { try? FileManager.default.removeItem(at: shaTempURL) }
+            let emptyData = Data()
+            try emptyData.write(to: shaTempURL)
+            let emptyHash = try UpdateService.computeSHA256Hex(of: shaTempURL, chunkSize: 256 * 1024)
+            assertTrue(emptyHash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "Empty SHA-256 chunked")
+            let bigPayload = Data((0..<700_000).map { UInt8($0 & 0xFF) })
+            try bigPayload.write(to: shaTempURL)
+            let expectedBigHash = SHA256.hash(data: bigPayload).map { String(format: "%02x", $0) }.joined()
+            let computedBigHash = try UpdateService.computeSHA256Hex(of: shaTempURL, chunkSize: 256 * 1024)
+            assertTrue(computedBigHash == expectedBigHash, "Chunked SHA-256 matches CryptoKit digest")
+
+            // End-to-end downloadAsset with chunked URLProtocol verifying live progress updates + SHA-256
+            let dlPayload = Data((0..<600_000).map { UInt8(($0 * 7) & 0xFF) })
+            ChunkedDownloadStubProtocol.setPayload(dlPayload)
+            let dlCfg = URLSessionConfiguration.ephemeral
+            dlCfg.protocolClasses = [ChunkedDownloadStubProtocol.self]
+            let dlService = UpdateService(session: URLSession(configuration: dlCfg))
+            let dlRelease = UpdateRelease(
+                version: SemVer(major: 2, minor: 0, patch: 0),
+                tagName: "v2.0.0",
+                title: "MacPulse v2.0.0",
+                notes: "",
+                htmlURL: URL(string: "https://example.test/release")!,
+                assetURL: URL(string: "https://example.test/MacPulse.zip")!,
+                assetName: "MacPulse.zip",
+                assetKind: .zip,
+                sha256URL: nil,
+                publishedAt: nil
+            )
+            let dlDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("macpulse-dl-opt07-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: dlDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dlDir) }
+
+            let recorder = ProgressRecorder()
+            let (dlFileURL, dlHex) = try await dlService.downloadAsset(for: dlRelease, into: dlDir) { value in
+                recorder.record(value)
+            }
+            let expectedDlHash = SHA256.hash(data: dlPayload).map { String(format: "%02x", $0) }.joined()
+            assertTrue(dlHex == expectedDlHash, "downloadAsset SHA-256 matches payload")
+            assertTrue((try Data(contentsOf: dlFileURL)) == dlPayload, "downloadAsset file contents intact")
+            let progressEvents = recorder.snapshot()
+            assertTrue(progressEvents.contains(where: { $0 > 0 && $0 < 1.0 }), "downloadAsset emits intermediate progress (got \(progressEvents))")
+            assertTrue(progressEvents.last == 1.0, "downloadAsset ends at 1.0 progress")
+            print("✓ Sensors & IOKit Optimization Tests (OPT-04..OPT-07) OK")
+        }
 
         print("\n✅ Todas las pruebas pasaron correctamente.")
     }

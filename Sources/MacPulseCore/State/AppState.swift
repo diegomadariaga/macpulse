@@ -651,7 +651,7 @@ public final class AppState {
         guard isNowSuspended != wasSuspended else { return }
 
         syncSamplingPlan()
-        if !isNowSuspended, coordinator.isRunningState, (isExpandedUIActive || menuBarConfig.hasAnyEnabled) {
+        if !isNowSuspended, coordinator.isRunningState, isExpandedUIActive || menuBarConfig.hasAnyEnabled {
             triggerImmediateSample(forceVolumeRefresh: true)
         }
     }
@@ -733,12 +733,14 @@ public final class AppState {
     }
 
     public func refreshVolumesNow() {
+        storageMonitor.invalidateBlockDriverCache()
         triggerImmediateSample(forceVolumeRefresh: true)
     }
 
     public func ejectVolume(_ volume: VolumeSnapshot) -> Bool {
         guard volume.isRemovable, !volume.isRoot else { return false }
         let url = URL(fileURLWithPath: volume.mountPath)
+        storageMonitor.invalidateBlockDriverCache()
         do {
             try NSWorkspace.shared.unmountAndEjectDevice(at: url)
             triggerImmediateSample(forceVolumeRefresh: true)
@@ -829,7 +831,9 @@ public final class AppState {
         guard menuBarConfig.hasAnyEnabled else { return nil }
         var parts: [String] = []
         if menuBarConfig.showNetwork {
-            parts.append("↓\(Formatting.compactSpeed(_network.downloadBytesPerSec, unit: networkSpeedUnit)) ↑\(Formatting.compactSpeed(_network.uploadBytesPerSec, unit: networkSpeedUnit))")
+            parts.append(
+                "↓\(Formatting.compactSpeed(_network.downloadBytesPerSec, unit: networkSpeedUnit)) ↑\(Formatting.compactSpeed(_network.uploadBytesPerSec, unit: networkSpeedUnit))"
+            )
         }
         if menuBarConfig.showCPU {
             parts.append("CPU \(Formatting.percent(_cpu.totalUsage))")
@@ -862,12 +866,13 @@ public final class AppState {
     }
 
     private func syncSamplingPlan() {
-        coordinator.updatePlan(SamplingPlan(
-            expanded: isExpandedUIActive,
-            needsProcesses: needsProcessSampling,
-            config: menuBarConfig,
-            suspended: isSamplingSuspended
-        ))
+        coordinator.updatePlan(
+            SamplingPlan(
+                expanded: isExpandedUIActive,
+                needsProcesses: needsProcessSampling,
+                config: menuBarConfig,
+                suspended: isSamplingSuspended
+            ))
     }
 
     private func notifyMenuBarIfNeeded(force: Bool = false) {
@@ -951,11 +956,13 @@ public final class AppState {
         let cpuSnap = needCPU ? cpuMonitor.sample(includePerCore: expanded) : nil
         let gpuSnap = needGPU ? gpuMonitor.sample() : nil
         let memSnap = needMemory ? memoryMonitor.sample(includeExtendedDetails: expanded) : nil
-        let stoSnap = needStorage ? storageMonitor.sample(
-            forceVolumeRefresh: forceVolumeRefresh,
-            includeDiskIO: expanded,
-            includePurgeable: expanded
-        ) : nil
+        let stoSnap =
+            needStorage
+            ? storageMonitor.sample(
+                forceVolumeRefresh: forceVolumeRefresh,
+                includeDiskIO: expanded,
+                includePurgeable: expanded
+            ) : nil
         let procSnap = needProcesses ? processMonitor.sample(topCount: 8) : nil
 
         return SamplePayload(
@@ -1193,7 +1200,8 @@ public final class AppState {
 
     private static func loadNetworkSpeedUnit() -> NetworkSpeedUnit {
         guard let raw = UserDefaults.standard.string(forKey: DefaultsKey.networkSpeedUnit),
-              let unit = NetworkSpeedUnit(rawValue: raw) else {
+            let unit = NetworkSpeedUnit(rawValue: raw)
+        else {
             return .bytes
         }
         return unit

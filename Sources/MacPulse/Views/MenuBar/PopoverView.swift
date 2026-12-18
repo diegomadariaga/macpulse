@@ -294,8 +294,8 @@ private struct PopoverNetworkCard: View {
 
             SparklineView(
                 series: [
-                    SparklineSeries(values: appState.networkDownloadHistory.elements, color: .blue),
-                    SparklineSeries(values: appState.networkUploadHistory.elements, color: .green, fillOpacity: 0.12)
+                    SparklineSeries(values: appState.networkDownloadHistory, color: .blue),
+                    SparklineSeries(values: appState.networkUploadHistory, color: .green, fillOpacity: 0.12)
                 ],
                 minCeiling: 64 * 1024
             )
@@ -315,10 +315,12 @@ private struct PopoverNetworkCard: View {
 
                 Spacer(minLength: 4)
 
-                Text("Sesión ↓\(Formatting.bytes(appState.network.sessionDownloadBytes)) · ↑\(Formatting.bytes(appState.network.sessionUploadBytes))")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                    .layoutPriority(1)
+                Text(
+                    "Sesión ↓\(Formatting.bytes(appState.network.sessionDownloadBytes)) · ↑\(Formatting.bytes(appState.network.sessionUploadBytes))"
+                )
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .layoutPriority(1)
             }
             .font(.system(size: 10.5))
             .foregroundStyle(.secondary)
@@ -355,7 +357,7 @@ private struct PopoverComputeCard: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     SparklineView(
-                        series: [SparklineSeries(values: appState.cpuHistory.elements, color: .indigo)],
+                        series: [SparklineSeries(values: appState.cpuHistory, color: .indigo)],
                         maxValue: 100
                     )
                     .frame(height: 30)
@@ -376,7 +378,7 @@ private struct PopoverComputeCard: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     SparklineView(
-                        series: [SparklineSeries(values: appState.gpuHistory.elements, color: .purple)],
+                        series: [SparklineSeries(values: appState.gpuHistory, color: .purple)],
                         maxValue: 100
                     )
                     .frame(height: 30)
@@ -384,11 +386,13 @@ private struct PopoverComputeCard: View {
             }
 
             HStack(spacing: 8) {
-                Text(appState.gpu.inUseMemoryBytes > 0
-                    ? "VRAM: \(Formatting.memoryBytes(appState.gpu.inUseMemoryBytes))"
-                    : "VRAM: —")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                Text(
+                    appState.gpu.inUseMemoryBytes > 0
+                        ? "VRAM: \(Formatting.memoryBytes(appState.gpu.inUseMemoryBytes))"
+                        : "VRAM: —"
+                )
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 Spacer(minLength: 4)
                 Text("Usuario \(Formatting.percent(appState.cpu.userUsage)) · Sis. \(Formatting.percent(appState.cpu.systemUsage))")
                     .lineLimit(1)
@@ -420,14 +424,16 @@ private struct PopoverMemoryCard: View {
             HStack(spacing: 8) {
                 PressureBadge(pressure: appState.memory.pressure)
                 Spacer(minLength: 4)
-                Text(appState.memory.swapUsedBytes > 0
-                    ? "Swap: \(Formatting.memoryBytes(appState.memory.swapUsedBytes))"
-                    : "Swap: 0 B")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+                Text(
+                    appState.memory.swapUsedBytes > 0
+                        ? "Swap: \(Formatting.memoryBytes(appState.memory.swapUsedBytes))"
+                        : "Swap: 0 B"
+                )
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
             }
         }
     }
@@ -464,10 +470,12 @@ private struct PopoverStorageCard: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    Text("L \(Formatting.compactSpeed(appState.storage.readBytesPerSec)) · E \(Formatting.compactSpeed(appState.storage.writeBytesPerSec))")
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
+                    Text(
+                        "L \(Formatting.compactSpeed(appState.storage.readBytesPerSec)) · E \(Formatting.compactSpeed(appState.storage.writeBytesPerSec))"
+                    )
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
                 }
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)

@@ -29,8 +29,12 @@ struct NetworkTabView: View {
                 trailingText: appState.network.primaryInterfaceDisplayName
             ) {
                 HStack(spacing: 24) {
-                    statBlock(label: "Bajada", value: Formatting.speed(appState.network.downloadBytesPerSec, unit: appState.networkSpeedUnit), color: .blue)
-                    statBlock(label: "Subida", value: Formatting.speed(appState.network.uploadBytesPerSec, unit: appState.networkSpeedUnit), color: .green)
+                    statBlock(
+                        label: "Bajada", value: Formatting.speed(appState.network.downloadBytesPerSec, unit: appState.networkSpeedUnit),
+                        color: .blue)
+                    statBlock(
+                        label: "Subida", value: Formatting.speed(appState.network.uploadBytesPerSec, unit: appState.networkSpeedUnit),
+                        color: .green)
                     Divider().frame(height: 32)
                     statBlock(label: "Bajado (sesión)", value: Formatting.bytes(appState.network.sessionDownloadBytes), color: .primary)
                     statBlock(label: "Subido (sesión)", value: Formatting.bytes(appState.network.sessionUploadBytes), color: .primary)
@@ -39,8 +43,8 @@ struct NetworkTabView: View {
 
                 SparklineView(
                     series: [
-                        SparklineSeries(values: appState.networkDownloadHistory.elements, color: .blue),
-                        SparklineSeries(values: appState.networkUploadHistory.elements, color: .green, fillOpacity: 0.14)
+                        SparklineSeries(values: appState.networkDownloadHistory, color: .blue),
+                        SparklineSeries(values: appState.networkUploadHistory, color: .green, fillOpacity: 0.14)
                     ],
                     minCeiling: 64 * 1024,
                     showGrid: true
@@ -88,10 +92,12 @@ struct NetworkTabView: View {
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .monospacedDigit()
 
-                                    Text("Sesión: ↓\(Formatting.bytes(iface.sessionDownloadBytes)) · ↑\(Formatting.bytes(iface.sessionUploadBytes))")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .monospacedDigit()
+                                    Text(
+                                        "Sesión: ↓\(Formatting.bytes(iface.sessionDownloadBytes)) · ↑\(Formatting.bytes(iface.sessionUploadBytes))"
+                                    )
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
                                 }
                             }
                             .padding(.vertical, 4)
