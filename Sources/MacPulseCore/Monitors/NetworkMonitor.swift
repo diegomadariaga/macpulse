@@ -8,11 +8,18 @@ public final class NetworkMonitor: @unchecked Sendable {
         let outBytes: UInt32
     }
 
+    public static let defaultMinimumSampleInterval: TimeInterval = 0.25
+
     private let lock = NSLock()
+    private let minimumSampleInterval: TimeInterval
     private var previousCounters: [String: CounterSample] = [:]
     private var sessionInTotals: [String: UInt64] = [:]
     private var sessionOutTotals: [String: UInt64] = [:]
-    private var lastSampleTime: CFAbsoluteTime?
+    private var lastSampleTime: ContinuousClock.Instant?
+    private var lastMetrics: NetworkMetrics?
+    private var lastMetricsIncludesDetails = false
+    private var lastInterfaceDownRates: [String: Double] = [:]
+    private var lastInterfaceUpRates: [String: Double] = [:]
     private var rawCounters: [String: CounterSample] = [:]
     private var ipAddresses: [String: String] = [:]
     private var upInterfaces: Set<String> = []
@@ -23,7 +30,8 @@ public final class NetworkMonitor: @unchecked Sendable {
     private var activePrimaryInterfaceName: String?
     private var activePrimaryInterfaceType: NWInterface.InterfaceType?
 
-    public init() {
+    public init(minimumSampleInterval: TimeInterval = NetworkMonitor.defaultMinimumSampleInterval) {
+        self.minimumSampleInterval = max(0, minimumSampleInterval)
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
             let primary =
@@ -45,9 +53,23 @@ public final class NetworkMonitor: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let now = CFAbsoluteTimeGetCurrent()
-        let elapsed = lastSampleTime.map { max(0.05, now - $0) }
-        lastSampleTime = now
+        let now = ContinuousClock.now
+        var preserveBaseline = false
+        let elapsed: TimeInterval?
+        if let lastTime = lastSampleTime {
+            let rawElapsed = Self.seconds(from: lastTime, to: now)
+            if rawElapsed < minimumSampleInterval {
+                if let cached = lastMetrics, !includeDetails || lastMetricsIncludesDetails {
+                    return cached
+                }
+                preserveBaseline = true
+                elapsed = nil
+            } else {
+                elapsed = max(0.05, rawElapsed)
+            }
+        } else {
+            elapsed = nil
+        }
 
         rawCounters.removeAll(keepingCapacity: true)
         ipAddresses.removeAll(keepingCapacity: true)
@@ -58,6 +80,11 @@ public final class NetworkMonitor: @unchecked Sendable {
             return .empty
         }
         defer { freeifaddrs(ifaddrPointer) }
+        if !preserveBaseline {
+            lastSampleTime = now
+            lastInterfaceDownRates.removeAll(keepingCapacity: true)
+            lastInterfaceUpRates.removeAll(keepingCapacity: true)
+        }
 
         var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
         while let current = ptr {
@@ -110,23 +137,36 @@ public final class NetworkMonitor: @unchecked Sendable {
         for (name, counter) in rawCounters {
             let isUp = upInterfaces.contains(name)
             let ip = ipAddresses[name]
-            let prev = previousCounters[name]
-            previousCounters[name] = counter
+            let sessIn: UInt64
+            let sessOut: UInt64
+            let downRate: Double
+            let upRate: Double
+            if preserveBaseline {
+                sessIn = sessionInTotals[name, default: 0]
+                sessOut = sessionOutTotals[name, default: 0]
+                downRate = lastInterfaceDownRates[name] ?? 0
+                upRate = lastInterfaceUpRates[name] ?? 0
+            } else {
+                let prev = previousCounters[name]
+                previousCounters[name] = counter
 
-            var deltaIn: UInt64 = 0
-            var deltaOut: UInt64 = 0
-            if let prev {
-                deltaIn = wrappedDelta(current: counter.inBytes, previous: prev.inBytes)
-                deltaOut = wrappedDelta(current: counter.outBytes, previous: prev.outBytes)
+                var deltaIn: UInt64 = 0
+                var deltaOut: UInt64 = 0
+                if let prev {
+                    deltaIn = wrappedDelta(current: counter.inBytes, previous: prev.inBytes)
+                    deltaOut = wrappedDelta(current: counter.outBytes, previous: prev.outBytes)
+                }
+
+                sessionInTotals[name, default: 0] += deltaIn
+                sessionOutTotals[name, default: 0] += deltaOut
+                sessIn = sessionInTotals[name, default: 0]
+                sessOut = sessionOutTotals[name, default: 0]
+
+                downRate = elapsed.map { Double(deltaIn) / $0 } ?? 0
+                upRate = elapsed.map { Double(deltaOut) / $0 } ?? 0
+                lastInterfaceDownRates[name] = downRate
+                lastInterfaceUpRates[name] = upRate
             }
-
-            sessionInTotals[name, default: 0] += deltaIn
-            sessionOutTotals[name, default: 0] += deltaOut
-
-            let downRate = elapsed.map { Double(deltaIn) / $0 } ?? 0
-            let upRate = elapsed.map { Double(deltaOut) / $0 } ?? 0
-            let sessIn = sessionInTotals[name, default: 0]
-            let sessOut = sessionOutTotals[name, default: 0]
 
             // Filtrar interfaces inactivas sin IP ni tráfico
             let hasActivity = ip != nil || sessIn > 0 || sessOut > 0 || name == activePrimaryInterfaceName
@@ -180,12 +220,14 @@ public final class NetworkMonitor: @unchecked Sendable {
             primarySnap = nil
         }
 
-        let totalDown = hasPhysical ? totalDownPhysical : totalDownFallback
-        let totalUp = hasPhysical ? totalUpPhysical : totalUpFallback
+        let computedDown = hasPhysical ? totalDownPhysical : totalDownFallback
+        let computedUp = hasPhysical ? totalUpPhysical : totalUpFallback
+        let totalDown = preserveBaseline ? (lastMetrics?.downloadBytesPerSec ?? computedDown) : computedDown
+        let totalUp = preserveBaseline ? (lastMetrics?.uploadBytesPerSec ?? computedUp) : computedUp
         let sessDown = hasPhysical ? sessionDownPhysical : sessionDownFallback
         let sessUp = hasPhysical ? sessionUpPhysical : sessionUpFallback
 
-        return NetworkMetrics(
+        let result = NetworkMetrics(
             downloadBytesPerSec: totalDown,
             uploadBytesPerSec: totalUp,
             sessionDownloadBytes: sessDown,
@@ -195,6 +237,9 @@ public final class NetworkMonitor: @unchecked Sendable {
             localIPAddress: primarySnap?.ipAddress,
             interfaces: snapshots
         )
+        lastMetrics = result
+        lastMetricsIncludesDetails = includeDetails || (preserveBaseline && lastMetricsIncludesDetails)
+        return result
     }
 
     private func shouldTrackCName(_ ptr: UnsafePointer<CChar>) -> Bool {
@@ -216,7 +261,36 @@ public final class NetworkMonitor: @unchecked Sendable {
         lock.lock()
         sessionInTotals.removeAll()
         sessionOutTotals.removeAll()
+        if let cached = lastMetrics {
+            let zeroedInterfaces = cached.interfaces.map { iface in
+                NetworkInterfaceSnapshot(
+                    name: iface.name,
+                    displayName: iface.displayName,
+                    ipAddress: iface.ipAddress,
+                    downloadBytesPerSec: iface.downloadBytesPerSec,
+                    uploadBytesPerSec: iface.uploadBytesPerSec,
+                    sessionDownloadBytes: 0,
+                    sessionUploadBytes: 0,
+                    isActive: iface.isActive
+                )
+            }
+            lastMetrics = NetworkMetrics(
+                downloadBytesPerSec: cached.downloadBytesPerSec,
+                uploadBytesPerSec: cached.uploadBytesPerSec,
+                sessionDownloadBytes: 0,
+                sessionUploadBytes: 0,
+                primaryInterfaceName: cached.primaryInterfaceName,
+                primaryInterfaceDisplayName: cached.primaryInterfaceDisplayName,
+                localIPAddress: cached.localIPAddress,
+                interfaces: zeroedInterfaces
+            )
+        }
         lock.unlock()
+    }
+
+    private static func seconds(from start: ContinuousClock.Instant, to end: ContinuousClock.Instant) -> TimeInterval {
+        let components = start.duration(to: end).components
+        return Double(components.seconds) + Double(components.attoseconds) * 1e-18
     }
 
     private func wrappedDelta(current: UInt32, previous: UInt32) -> UInt64 {

@@ -31,6 +31,27 @@ final class PowerAndScannerOptimizationTests: XCTestCase {
     ]
 
     @MainActor
+    private func withPreservedUserDefaultsAsync(_ body: () async throws -> Void) async rethrows {
+        let defaults = UserDefaults.standard
+        var saved: [String: Any] = [:]
+        for key in defaultsKeys {
+            if let value = defaults.object(forKey: key) {
+                saved[key] = value
+            }
+        }
+        defer {
+            for key in defaultsKeys {
+                if let value = saved[key] {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+        try await body()
+    }
+
+    @MainActor
     private func withPreservedUserDefaults(_ body: () throws -> Void) rethrows {
         let defaults = UserDefaults.standard
         var saved: [String: Any] = [:]
@@ -259,5 +280,90 @@ final class PowerAndScannerOptimizationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(d5.sizeBytes, 64 * 1024, "El tamaño de d5 debe incluir deep.bin de d6")
         XCTAssertFalse(result.root.children.contains(where: { $0.name == "loop-link" }), "Los symlinks deben omitirse")
         XCTAssertEqual(result.scannedItems, 150 + 1 + 12, "Total de archivos escaneados exacto")
+    }
+
+    func testMinimumSampleIntervalCachesBackToBackSamples() async throws {
+        let cpuMon = CPUMonitor(minimumSampleInterval: 0.25)
+        let firstCPU = cpuMon.sample(includePerCore: false)
+        let cachedCPU = cpuMon.sample(includePerCore: false)
+        XCTAssertEqual(firstCPU, cachedCPU, "Muestras consecutivas < 250 ms deben reutilizar caché")
+
+        let perCoreWithinInterval = cpuMon.sample(includePerCore: true)
+        XCTAssertFalse(
+            perCoreWithinInterval.cores.isEmpty, "Si se solicitan núcleos dentro del intervalo, debe poblarlos sin perder baseline")
+
+        let netMon = NetworkMonitor(minimumSampleInterval: 0.25)
+        let firstNet = netMon.sample(includeDetails: false)
+        let cachedNet = netMon.sample(includeDetails: false)
+        XCTAssertEqual(firstNet, cachedNet, "Muestras de red consecutivas < 250 ms deben reutilizar caché")
+
+        try await Task.sleep(for: .milliseconds(280))
+        let refreshedNoCores = cpuMon.sample(includePerCore: false)
+        XCTAssertTrue(refreshedNoCores.cores.isEmpty)
+        XCTAssertGreaterThanOrEqual(refreshedNoCores.totalUsage, 0)
+        XCTAssertLessThanOrEqual(refreshedNoCores.totalUsage, 100)
+
+        let upgradedWithinInterval = cpuMon.sample(includePerCore: true)
+        XCTAssertFalse(upgradedWithinInterval.cores.isEmpty, "Upgrade a per-core dentro de 250 ms debe poblar núcleos")
+        XCTAssertEqual(
+            upgradedWithinInterval.totalUsage,
+            refreshedNoCores.totalUsage,
+            "Upgrade per-core no debe distorsionar totalUsage"
+        )
+        XCTAssertEqual(upgradedWithinInterval.userUsage, refreshedNoCores.userUsage)
+        XCTAssertEqual(upgradedWithinInterval.systemUsage, refreshedNoCores.systemUsage)
+        XCTAssertEqual(upgradedWithinInterval.idleUsage, refreshedNoCores.idleUsage)
+
+        let refreshedNetNoDetails = netMon.sample(includeDetails: false)
+        let upgradedNetWithinInterval = netMon.sample(includeDetails: true)
+        XCTAssertEqual(upgradedNetWithinInterval.downloadBytesPerSec, refreshedNetNoDetails.downloadBytesPerSec)
+        XCTAssertEqual(upgradedNetWithinInterval.uploadBytesPerSec, refreshedNetNoDetails.uploadBytesPerSec)
+
+        // Reset mientras lastMetricsIncludesDetails == false y posterior upgrade dentro de 250 ms debe mantener sesión en 0
+        try await Task.sleep(for: .milliseconds(280))
+        _ = netMon.sample(includeDetails: false)
+        netMon.resetSessionTotals()
+        let resetUpgraded = netMon.sample(includeDetails: true)
+        XCTAssertEqual(resetUpgraded.sessionDownloadBytes, 0)
+        XCTAssertEqual(resetUpgraded.sessionUploadBytes, 0)
+    }
+
+    @MainActor
+    func testImmediateSamplesDoNotAppendHistory() async throws {
+        try await withPreservedUserDefaultsAsync {
+            let state = AppState()
+            defer { state.stop() }
+            state.menuBarConfig = MenuBarConfig(showNetwork: true, showCPU: true, showGPU: true, showMemory: true, showDisk: true)
+            state.isPopoverVisible = true
+            state.isPopoverVisible = false
+            state.isDetailWindowVisible = true
+
+            try await Task.sleep(for: .milliseconds(250))
+
+            XCTAssertEqual(state.cpuHistory.count, 0, "Refrescos inmediatos no deben ensuciar cpuHistory")
+            XCTAssertEqual(state.networkDownloadHistory.count, 0, "Refrescos inmediatos no deben ensuciar networkDownloadHistory")
+            XCTAssertEqual(state.memoryHistory.count, 0, "Refrescos inmediatos no deben ensuciar memoryHistory")
+            XCTAssertEqual(state.gpuHistory.count, 0, "Refrescos inmediatos no deben ensuciar gpuHistory")
+            XCTAssertEqual(state.diskReadHistory.count, 0, "Refrescos inmediatos no deben ensuciar diskReadHistory")
+        }
+    }
+
+    @MainActor
+    func testWakeFromSuspendReschedulesTimerWithoutImmediateHistorySpike() async throws {
+        try await withPreservedUserDefaultsAsync {
+            let state = AppState()
+            defer { state.stop() }
+            state.menuBarConfig = MenuBarConfig(showNetwork: true, showCPU: true)
+            state.start()
+            state.handleSystemPowerEvent(.screensDidSleep)
+            // Esperar a que el deadline original (1 s) haya vencido mientras está suspendido
+            try await Task.sleep(for: .milliseconds(1150))
+            state.handleSystemPowerEvent(.screensDidWake)
+            // Si el timer no se reprogramara a +1 s antes de resume(), dispararía de inmediato y añadiría historial
+            try await Task.sleep(for: .milliseconds(250))
+
+            XCTAssertEqual(state.cpuHistory.count, 0, "Despertar no debe disparar un tick vencido ni añadir historial inmediato")
+            XCTAssertEqual(state.networkDownloadHistory.count, 0, "Despertar no debe disparar un tick vencido en red")
+        }
     }
 }
