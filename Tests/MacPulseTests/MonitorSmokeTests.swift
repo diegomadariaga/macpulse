@@ -7,7 +7,7 @@ final class MonitorSmokeTests: XCTestCase {
         let first = monitor.sample()
         XCTAssertGreaterThan(first.cores.count, 0)
 
-        Thread.sleep(forTimeInterval: 0.15)
+        Thread.sleep(forTimeInterval: 0.3)
         let second = monitor.sample()
         XCTAssertGreaterThanOrEqual(second.totalUsage, 0)
         XCTAssertLessThanOrEqual(second.totalUsage, 100)
@@ -38,7 +38,7 @@ final class MonitorSmokeTests: XCTestCase {
     func testNetworkMonitorSamplesWithoutError() {
         let monitor = NetworkMonitor()
         let first = monitor.sample()
-        Thread.sleep(forTimeInterval: 0.1)
+        Thread.sleep(forTimeInterval: 0.3)
         let second = monitor.sample()
         XCTAssertGreaterThanOrEqual(first.downloadBytesPerSec, 0)
         XCTAssertGreaterThanOrEqual(second.downloadBytesPerSec, 0)

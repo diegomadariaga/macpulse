@@ -507,6 +507,8 @@ public final class AppState {
         private var isTimerResumed = false
         private var isRunning = false
         private var isSamplingInFlight = false
+        private var pendingImmediateSample = false
+        private var pendingForceVolumeRefresh = false
         private var tickCount: Int = 0
         private var hasProcessSnapshot = false
 
@@ -528,6 +530,9 @@ public final class AppState {
             let shouldBeActive = isRunning && newPlan.hasAnyWork
             if let timer {
                 if shouldBeActive && !isTimerResumed {
+                    // Reprogramar a +1 s antes de reanudar evita que un timer vencido tras suspensión/reposo
+                    // dispare de inmediato y colisione con el refresco inmediato de despertar o apertura de UI.
+                    timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1), leeway: .milliseconds(150))
                     timer.resume()
                     isTimerResumed = true
                 } else if !shouldBeActive && isTimerResumed {
@@ -558,10 +563,47 @@ public final class AppState {
             return true
         }
 
-        func endSampling() {
+        func beginOrQueueImmediateSample(forceVolumeRefresh: Bool) -> Bool {
             lock.lock()
+            defer { lock.unlock() }
+            if isSamplingInFlight {
+                pendingImmediateSample = true
+                pendingForceVolumeRefresh = pendingForceVolumeRefresh || forceVolumeRefresh
+                return false
+            }
+            isSamplingInFlight = true
+            rescheduleTimerLocked()
+            return true
+        }
+
+        func finishSampleAndTakePendingImmediate() -> (plan: SamplingPlan, forceVolumeRefresh: Bool)? {
+            lock.lock()
+            defer { lock.unlock() }
+            if pendingImmediateSample && plan.hasAnyWork {
+                let forceVolume = pendingForceVolumeRefresh
+                pendingImmediateSample = false
+                pendingForceVolumeRefresh = false
+                rescheduleTimerLocked()
+                return (plan, forceVolume)
+            }
+            pendingImmediateSample = false
+            pendingForceVolumeRefresh = false
+            isSamplingInFlight = false
+            return nil
+        }
+
+        func cancelInFlight() {
+            lock.lock()
+            pendingImmediateSample = false
+            pendingForceVolumeRefresh = false
             isSamplingInFlight = false
             lock.unlock()
+        }
+
+        private func rescheduleTimerLocked() {
+            if let timer, isTimerResumed {
+                timer.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1), leeway: .milliseconds(150))
+            }
         }
 
         func nextTickInfo() -> (plan: SamplingPlan, tick: Int, needsProcessBootstrap: Bool) {
@@ -596,6 +638,8 @@ public final class AppState {
             timer = nil
             isTimerResumed = false
             isRunning = false
+            pendingImmediateSample = false
+            pendingForceVolumeRefresh = false
             lock.unlock()
 
             if let existing {
@@ -671,11 +715,22 @@ public final class AppState {
 
         coord.start(on: samplingQueue) { [weak self] in
             guard coord.beginSampling() else { return }
-            defer { coord.endSampling() }
 
             let info = coord.nextTickInfo()
             let plan = info.plan
-            guard plan.hasAnyWork else { return }
+            guard plan.hasAnyWork else {
+                Self.drainPendingImmediateSamples(
+                    target: self,
+                    networkMonitor: netMon,
+                    cpuMonitor: cpuMon,
+                    gpuMonitor: gpuMon,
+                    memoryMonitor: memMon,
+                    processMonitor: procMon,
+                    storageMonitor: stoMon,
+                    coord: coord
+                )
+                return
+            }
 
             let expanded = plan.expanded
             let config = plan.config
@@ -688,36 +743,46 @@ public final class AppState {
             let needStorage = expanded || (config.showDisk && (info.tick % 30 == 0))
             let needProcesses = expanded && plan.needsProcesses && (info.tick % 2 == 0 || info.needsProcessBootstrap)
 
-            guard needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses else {
-                return
+            if needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses {
+                let payload = Self.collectSample(
+                    networkMonitor: netMon,
+                    cpuMonitor: cpuMon,
+                    gpuMonitor: gpuMon,
+                    memoryMonitor: memMon,
+                    processMonitor: procMon,
+                    storageMonitor: stoMon,
+                    needNetwork: needNetwork,
+                    needCPU: needCPU,
+                    needGPU: needGPU,
+                    needMemory: needMemory,
+                    needStorage: needStorage,
+                    needProcesses: needProcesses,
+                    expanded: expanded,
+                    forceVolumeRefresh: false,
+                    appendHistory: true
+                )
+
+                if payload.processes != nil {
+                    coord.markProcessSnapshotLoaded(true)
+                }
+
+                DispatchQueue.main.async { [weak self] in
+                    MainActor.assumeIsolated {
+                        self?.apply(payload)
+                    }
+                }
             }
 
-            let payload = Self.collectSample(
+            Self.drainPendingImmediateSamples(
+                target: self,
                 networkMonitor: netMon,
                 cpuMonitor: cpuMon,
                 gpuMonitor: gpuMon,
                 memoryMonitor: memMon,
                 processMonitor: procMon,
                 storageMonitor: stoMon,
-                needNetwork: needNetwork,
-                needCPU: needCPU,
-                needGPU: needGPU,
-                needMemory: needMemory,
-                needStorage: needStorage,
-                needProcesses: needProcesses,
-                expanded: expanded,
-                forceVolumeRefresh: false
+                coord: coord
             )
-
-            if payload.processes != nil {
-                coord.markProcessSnapshotLoaded(true)
-            }
-
-            DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.apply(payload)
-                }
-            }
         }
     }
 
@@ -863,6 +928,8 @@ public final class AppState {
         let memory: MemoryMetrics?
         let storage: StorageMetrics?
         let processes: (topCPU: [ProcessSample], topMemory: [ProcessSample])?
+        let appendHistory: Bool
+        let includedDiskIO: Bool
     }
 
     private func syncSamplingPlan() {
@@ -950,17 +1017,19 @@ public final class AppState {
         needStorage: Bool,
         needProcesses: Bool,
         expanded: Bool,
-        forceVolumeRefresh: Bool
+        forceVolumeRefresh: Bool,
+        appendHistory: Bool
     ) -> SamplePayload {
         let netSnap = needNetwork ? networkMonitor.sample(includeDetails: expanded) : nil
         let cpuSnap = needCPU ? cpuMonitor.sample(includePerCore: expanded) : nil
         let gpuSnap = needGPU ? gpuMonitor.sample() : nil
         let memSnap = needMemory ? memoryMonitor.sample(includeExtendedDetails: expanded) : nil
+        let includeDiskIO = needStorage && expanded
         let stoSnap =
             needStorage
             ? storageMonitor.sample(
                 forceVolumeRefresh: forceVolumeRefresh,
-                includeDiskIO: expanded,
+                includeDiskIO: includeDiskIO,
                 includePurgeable: expanded
             ) : nil
         let procSnap = needProcesses ? processMonitor.sample(topCount: 8) : nil
@@ -971,8 +1040,69 @@ public final class AppState {
             gpu: gpuSnap,
             memory: memSnap,
             storage: stoSnap,
-            processes: procSnap
+            processes: procSnap,
+            appendHistory: appendHistory,
+            includedDiskIO: includeDiskIO
         )
+    }
+
+    private nonisolated static func drainPendingImmediateSamples(
+        target: AppState?,
+        networkMonitor: NetworkMonitor,
+        cpuMonitor: CPUMonitor,
+        gpuMonitor: GPUMonitor,
+        memoryMonitor: MemoryMonitor,
+        processMonitor: ProcessMonitor,
+        storageMonitor: StorageMonitor,
+        coord: SamplerCoordinator
+    ) {
+        while let next = coord.finishSampleAndTakePendingImmediate() {
+            guard target != nil else {
+                coord.cancelInFlight()
+                return
+            }
+            let plan = next.plan
+            let expanded = plan.expanded
+            let config = plan.config
+            let needNetwork = expanded || config.showNetwork
+            let needCPU = expanded || config.showCPU
+            let needGPU = expanded || config.showGPU
+            let needMemory = expanded || config.showMemory
+            let needStorage = expanded || config.showDisk
+            let needProcesses = expanded && plan.needsProcesses
+
+            guard needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses else {
+                continue
+            }
+
+            let payload = Self.collectSample(
+                networkMonitor: networkMonitor,
+                cpuMonitor: cpuMonitor,
+                gpuMonitor: gpuMonitor,
+                memoryMonitor: memoryMonitor,
+                processMonitor: processMonitor,
+                storageMonitor: storageMonitor,
+                needNetwork: needNetwork,
+                needCPU: needCPU,
+                needGPU: needGPU,
+                needMemory: needMemory,
+                needStorage: needStorage,
+                needProcesses: needProcesses,
+                expanded: expanded,
+                forceVolumeRefresh: next.forceVolumeRefresh,
+                appendHistory: false
+            )
+
+            if payload.processes != nil {
+                coord.markProcessSnapshotLoaded(true)
+            }
+
+            DispatchQueue.main.async { [weak target] in
+                MainActor.assumeIsolated {
+                    target?.apply(payload)
+                }
+            }
+        }
     }
 
     private func triggerImmediateSample(forceVolumeRefresh: Bool) {
@@ -1000,38 +1130,75 @@ public final class AppState {
         let stoMon = storageMonitor
         let coord = coordinator
 
+        guard coord.beginOrQueueImmediateSample(forceVolumeRefresh: forceVolumeRefresh) else {
+            return
+        }
+
         samplingQueue.async { [weak self] in
-            let payload = Self.collectSample(
+            guard self != nil else {
+                coord.cancelInFlight()
+                return
+            }
+
+            let plan = coord.currentPlan()
+            if plan.hasAnyWork {
+                let currentExpanded = plan.expanded
+                let currentConfig = plan.config
+                let currentNeedNetwork = currentExpanded || currentConfig.showNetwork
+                let currentNeedCPU = currentExpanded || currentConfig.showCPU
+                let currentNeedGPU = currentExpanded || currentConfig.showGPU
+                let currentNeedMemory = currentExpanded || currentConfig.showMemory
+                let currentNeedStorage = currentExpanded || currentConfig.showDisk
+                let currentNeedProcesses = currentExpanded && plan.needsProcesses
+
+                if currentNeedNetwork || currentNeedCPU || currentNeedGPU || currentNeedMemory || currentNeedStorage || currentNeedProcesses
+                {
+                    let payload = Self.collectSample(
+                        networkMonitor: netMon,
+                        cpuMonitor: cpuMon,
+                        gpuMonitor: gpuMon,
+                        memoryMonitor: memMon,
+                        processMonitor: procMon,
+                        storageMonitor: stoMon,
+                        needNetwork: currentNeedNetwork,
+                        needCPU: currentNeedCPU,
+                        needGPU: currentNeedGPU,
+                        needMemory: currentNeedMemory,
+                        needStorage: currentNeedStorage,
+                        needProcesses: currentNeedProcesses,
+                        expanded: currentExpanded,
+                        forceVolumeRefresh: forceVolumeRefresh,
+                        appendHistory: false
+                    )
+
+                    if payload.processes != nil {
+                        coord.markProcessSnapshotLoaded(true)
+                    }
+
+                    DispatchQueue.main.async { [weak self] in
+                        MainActor.assumeIsolated {
+                            self?.apply(payload)
+                        }
+                    }
+                }
+            }
+
+            Self.drainPendingImmediateSamples(
+                target: self,
                 networkMonitor: netMon,
                 cpuMonitor: cpuMon,
                 gpuMonitor: gpuMon,
                 memoryMonitor: memMon,
                 processMonitor: procMon,
                 storageMonitor: stoMon,
-                needNetwork: needNetwork,
-                needCPU: needCPU,
-                needGPU: needGPU,
-                needMemory: needMemory,
-                needStorage: needStorage,
-                needProcesses: needProcesses,
-                expanded: expanded,
-                forceVolumeRefresh: forceVolumeRefresh
+                coord: coord
             )
-
-            if payload.processes != nil {
-                coord.markProcessSnapshotLoaded(true)
-            }
-
-            DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.apply(payload)
-                }
-            }
         }
     }
 
     private func apply(_ payload: SamplePayload) {
         let publish = isExpandedUIActive
+        let appendHistory = payload.appendHistory
 
         if let net = payload.network {
             if _network != net {
@@ -1042,17 +1209,19 @@ public final class AppState {
                     pendingObservations.insert(.network)
                 }
             }
-            if publish {
-                withMutation(keyPath: \.networkDownloadHistory) {
+            if appendHistory {
+                if publish {
+                    withMutation(keyPath: \.networkDownloadHistory) {
+                        _networkDownloadHistory.append(net.downloadBytesPerSec)
+                    }
+                    withMutation(keyPath: \.networkUploadHistory) {
+                        _networkUploadHistory.append(net.uploadBytesPerSec)
+                    }
+                } else {
                     _networkDownloadHistory.append(net.downloadBytesPerSec)
-                }
-                withMutation(keyPath: \.networkUploadHistory) {
                     _networkUploadHistory.append(net.uploadBytesPerSec)
+                    pendingObservations.insert(.networkHistory)
                 }
-            } else {
-                _networkDownloadHistory.append(net.downloadBytesPerSec)
-                _networkUploadHistory.append(net.uploadBytesPerSec)
-                pendingObservations.insert(.networkHistory)
             }
         }
         if let c = payload.cpu {
@@ -1064,13 +1233,15 @@ public final class AppState {
                     pendingObservations.insert(.cpu)
                 }
             }
-            if publish {
-                withMutation(keyPath: \.cpuHistory) {
+            if appendHistory {
+                if publish {
+                    withMutation(keyPath: \.cpuHistory) {
+                        _cpuHistory.append(c.totalUsage)
+                    }
+                } else {
                     _cpuHistory.append(c.totalUsage)
+                    pendingObservations.insert(.cpuHistory)
                 }
-            } else {
-                _cpuHistory.append(c.totalUsage)
-                pendingObservations.insert(.cpuHistory)
             }
         }
         if let g = payload.gpu {
@@ -1082,13 +1253,15 @@ public final class AppState {
                     pendingObservations.insert(.gpu)
                 }
             }
-            if publish {
-                withMutation(keyPath: \.gpuHistory) {
+            if appendHistory {
+                if publish {
+                    withMutation(keyPath: \.gpuHistory) {
+                        _gpuHistory.append(g.deviceUtilization)
+                    }
+                } else {
                     _gpuHistory.append(g.deviceUtilization)
+                    pendingObservations.insert(.gpuHistory)
                 }
-            } else {
-                _gpuHistory.append(g.deviceUtilization)
-                pendingObservations.insert(.gpuHistory)
             }
         }
         if let m = payload.memory {
@@ -1100,13 +1273,15 @@ public final class AppState {
                     pendingObservations.insert(.memory)
                 }
             }
-            if publish {
-                withMutation(keyPath: \.memoryHistory) {
+            if appendHistory {
+                if publish {
+                    withMutation(keyPath: \.memoryHistory) {
+                        _memoryHistory.append(m.usagePercent)
+                    }
+                } else {
                     _memoryHistory.append(m.usagePercent)
+                    pendingObservations.insert(.memoryHistory)
                 }
-            } else {
-                _memoryHistory.append(m.usagePercent)
-                pendingObservations.insert(.memoryHistory)
             }
         }
         if let s = payload.storage {
@@ -1118,12 +1293,18 @@ public final class AppState {
                     pendingObservations.insert(.storage)
                 }
             }
-            if publish {
-                withMutation(keyPath: \.diskReadHistory) {
+            if appendHistory && payload.includedDiskIO {
+                if publish {
+                    withMutation(keyPath: \.diskReadHistory) {
+                        _diskReadHistory.append(s.readBytesPerSec)
+                    }
+                    withMutation(keyPath: \.diskWriteHistory) {
+                        _diskWriteHistory.append(s.writeBytesPerSec)
+                    }
+                } else {
                     _diskReadHistory.append(s.readBytesPerSec)
-                }
-                withMutation(keyPath: \.diskWriteHistory) {
                     _diskWriteHistory.append(s.writeBytesPerSec)
+                    pendingObservations.insert(.diskHistory)
                 }
             }
         }

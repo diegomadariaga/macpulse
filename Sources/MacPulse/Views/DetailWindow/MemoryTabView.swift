@@ -2,7 +2,7 @@ import SwiftUI
 import MacPulseCore
 
 struct MemoryTabView: View {
-    @Bindable var appState: AppState
+    let appState: AppState
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -15,95 +15,65 @@ struct MemoryTabView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                PressureBadge(pressure: appState.memory.pressure)
+                MemoryPressureHeaderBadge(appState: appState)
             }
 
-            MetricCard(
-                title: "Uso de memoria física",
-                systemImage: "memorychip",
-                accent: .teal,
-                trailingText:
-                    "\(Formatting.memoryBytes(appState.memory.usedBytes)) / \(Formatting.memoryBytes(appState.memory.totalBytes)) (\(Formatting.percent(appState.memory.usagePercent, decimals: 1)))"
-            ) {
-                MemorySegmentedBar(memory: appState.memory)
-                    .frame(height: 14)
+            MemoryPhysicalCard(appState: appState)
+            TopMemoryProcessesCard(appState: appState)
+        }
+    }
+}
 
-                HStack(spacing: 18) {
-                    legendItem("Apps", Formatting.memoryBytes(appState.memory.appBytes), .teal)
-                    legendItem("Wired", Formatting.memoryBytes(appState.memory.wiredBytes), .orange)
-                    legendItem("Comprimida", Formatting.memoryBytes(appState.memory.compressedBytes), .purple)
-                    legendItem("Disponible", Formatting.memoryBytes(appState.memory.freeBytes), .secondary.opacity(0.4))
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text("Swap usado")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(
-                            appState.memory.swapTotalBytes > 0
-                                ? "\(Formatting.memoryBytes(appState.memory.swapUsedBytes)) / \(Formatting.memoryBytes(appState.memory.swapTotalBytes))"
-                                : Formatting.memoryBytes(appState.memory.swapUsedBytes)
-                        )
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
-                    }
-                }
-                .padding(.top, 2)
+private struct MemoryPressureHeaderBadge: View {
+    let appState: AppState
 
-                SparklineView(
-                    series: [SparklineSeries(values: appState.memoryHistory, color: .teal)],
-                    maxValue: 100,
-                    showGrid: true
-                )
-                .frame(height: 115)
-                .padding(.top, 4)
-            }
+    var body: some View {
+        PressureBadge(pressure: appState.memory.pressure)
+    }
+}
 
-            MetricCard(
-                title: "Top procesos por memoria RAM",
-                systemImage: "list.bullet.rectangle",
-                accent: .teal,
-                trailingText: "Solo lectura"
-            ) {
-                if appState.topMemoryProcesses.isEmpty {
-                    Text("Recopilando procesos...")
-                        .font(.subheadline)
+private struct MemoryPhysicalCard: View {
+    let appState: AppState
+
+    var body: some View {
+        MetricCard(
+            title: "Uso de memoria física",
+            systemImage: "memorychip",
+            accent: .teal,
+            trailingText:
+                "\(Formatting.memoryBytes(appState.memory.usedBytes)) / \(Formatting.memoryBytes(appState.memory.totalBytes)) (\(Formatting.percent(appState.memory.usagePercent, decimals: 1)))"
+        ) {
+            MemorySegmentedBar(memory: appState.memory)
+                .frame(height: 14)
+
+            HStack(spacing: 18) {
+                legendItem("Apps", Formatting.memoryBytes(appState.memory.appBytes), .teal)
+                legendItem("Wired", Formatting.memoryBytes(appState.memory.wiredBytes), .orange)
+                legendItem("Comprimida", Formatting.memoryBytes(appState.memory.compressedBytes), .purple)
+                legendItem("Disponible", Formatting.memoryBytes(appState.memory.freeBytes), .secondary.opacity(0.4))
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("Swap usado")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                } else {
-                    VStack(spacing: 6) {
-                        HStack {
-                            Text("Proceso").frame(maxWidth: .infinity, alignment: .leading)
-                            Text("PID").frame(width: 60, alignment: .trailing)
-                            Text("RAM").frame(width: 90, alignment: .trailing)
-                            Text("CPU").frame(width: 72, alignment: .trailing)
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-
-                        Divider()
-
-                        ForEach(appState.topMemoryProcesses) { proc in
-                            HStack {
-                                Text(proc.name)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Text("\(proc.pid)")
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 60, alignment: .trailing)
-                                Text(Formatting.memoryBytes(proc.memoryBytes))
-                                    .fontWeight(.semibold)
-                                    .frame(width: 90, alignment: .trailing)
-                                Text(String(format: "%.1f%%", proc.cpuPercent))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 72, alignment: .trailing)
-                            }
-                            .font(.system(size: 12))
-                            .monospacedDigit()
-                            .padding(.vertical, 2)
-                        }
-                    }
+                    Text(
+                        appState.memory.swapTotalBytes > 0
+                            ? "\(Formatting.memoryBytes(appState.memory.swapUsedBytes)) / \(Formatting.memoryBytes(appState.memory.swapTotalBytes))"
+                            : Formatting.memoryBytes(appState.memory.swapUsedBytes)
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
                 }
             }
+            .padding(.top, 2)
+
+            SparklineView(
+                series: [SparklineSeries(values: appState.memoryHistory, color: .teal)],
+                maxValue: 100,
+                showGrid: true
+            )
+            .frame(height: 115)
+            .padding(.top, 4)
         }
     }
 
@@ -119,6 +89,59 @@ struct MemoryTabView: View {
                 Text(value)
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
+            }
+        }
+    }
+}
+
+private struct TopMemoryProcessesCard: View {
+    let appState: AppState
+
+    var body: some View {
+        MetricCard(
+            title: "Top procesos por memoria RAM",
+            systemImage: "list.bullet.rectangle",
+            accent: .teal,
+            trailingText: "Solo lectura"
+        ) {
+            if appState.topMemoryProcesses.isEmpty {
+                Text("Recopilando procesos...")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 6) {
+                    HStack {
+                        Text("Proceso").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("PID").frame(width: 60, alignment: .trailing)
+                        Text("RAM").frame(width: 90, alignment: .trailing)
+                        Text("CPU").frame(width: 72, alignment: .trailing)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                    Divider()
+
+                    ForEach(appState.topMemoryProcesses) { proc in
+                        HStack {
+                            Text(proc.name)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Text("\(proc.pid)")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 60, alignment: .trailing)
+                            Text(Formatting.memoryBytes(proc.memoryBytes))
+                                .fontWeight(.semibold)
+                                .frame(width: 90, alignment: .trailing)
+                            Text(String(format: "%.1f%%", proc.cpuPercent))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 72, alignment: .trailing)
+                        }
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .padding(.vertical, 2)
+                    }
+                }
             }
         }
     }

@@ -130,7 +130,7 @@ struct MacPulseTestRunner {
         // 3. CPU
         let cpuMon = CPUMonitor()
         _ = cpuMon.sample()
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(300))
         let cpu2 = cpuMon.sample()
         assertTrue(cpu2.cores.count > 0, "CPU cores > 0")
         assertTrue(cpu2.totalUsage >= 0 && cpu2.totalUsage <= 100, "CPU range")
@@ -156,7 +156,7 @@ struct MacPulseTestRunner {
         // 6. Network
         let netMon = NetworkMonitor()
         _ = netMon.sample()
-        try await Task.sleep(for: .milliseconds(200))
+        try await Task.sleep(for: .milliseconds(300))
         let net = netMon.sample()
         assertTrue(net.downloadBytesPerSec >= 0 && net.uploadBytesPerSec >= 0, "Network non-negative")
         print("✓ NetworkMonitor: ↓\(Formatting.speed(net.downloadBytesPerSec)) ↑\(Formatting.speed(net.uploadBytesPerSec)) · \(net.primaryInterfaceDisplayName) (\(net.localIPAddress ?? "sin IP"))")
@@ -591,6 +591,88 @@ struct MacPulseTestRunner {
             assertTrue(progressEvents.contains(where: { $0 > 0 && $0 < 1.0 }), "downloadAsset emits intermediate progress (got \(progressEvents))")
             assertTrue(progressEvents.last == 1.0, "downloadAsset ends at 1.0 progress")
             print("✓ Sensors & IOKit Optimization Tests (OPT-04..OPT-07) OK")
+        }
+
+        // 14. OPT-10 (intervalo mínimo en CPUMonitor/NetworkMonitor y refrescos inmediatos sin ensuciar historiales)
+        do {
+            let opt10CPU = CPUMonitor(minimumSampleInterval: 0.25)
+            let c1 = opt10CPU.sample(includePerCore: false)
+            let c2 = opt10CPU.sample(includePerCore: false)
+            assertTrue(c1 == c2, "CPUMonitor returns cached reading within 250 ms")
+            let c3 = opt10CPU.sample(includePerCore: true)
+            assertTrue(!c3.cores.isEmpty, "CPUMonitor populates per-core details without disturbing baseline")
+
+            let opt10Net = NetworkMonitor(minimumSampleInterval: 0.25)
+            let n1 = opt10Net.sample(includeDetails: false)
+            let n2 = opt10Net.sample(includeDetails: false)
+            assertTrue(n1 == n2, "NetworkMonitor returns cached reading within 250 ms")
+            opt10Net.resetSessionTotals()
+            let n3 = opt10Net.sample(includeDetails: false)
+            assertTrue(n3.sessionDownloadBytes == 0 && n3.sessionUploadBytes == 0, "NetworkMonitor resetSessionTotals reflected immediately")
+
+            try await Task.sleep(for: .milliseconds(280))
+            let c4 = opt10CPU.sample(includePerCore: false)
+            let c5 = opt10CPU.sample(includePerCore: true)
+            assertTrue(!c5.cores.isEmpty, "CPUMonitor per-core upgrade after real delta populates cores")
+            assertTrue(
+                c5.totalUsage == c4.totalUsage && c5.userUsage == c4.userUsage && c5.systemUsage == c4.systemUsage,
+                "CPUMonitor per-core upgrade preserves cached totals without short-window noise"
+            )
+
+            let n4 = opt10Net.sample(includeDetails: false)
+            let n5 = opt10Net.sample(includeDetails: true)
+            assertTrue(
+                n5.downloadBytesPerSec == n4.downloadBytesPerSec && n5.uploadBytesPerSec == n4.uploadBytesPerSec,
+                "NetworkMonitor detail upgrade preserves cached rates"
+            )
+            try await Task.sleep(for: .milliseconds(280))
+            _ = opt10Net.sample(includeDetails: false)
+            opt10Net.resetSessionTotals()
+            let n6 = opt10Net.sample(includeDetails: true)
+            assertTrue(
+                n6.sessionDownloadBytes == 0 && n6.sessionUploadBytes == 0,
+                "NetworkMonitor detail upgrade after reset keeps session totals at 0"
+            )
+
+            let stateOpt10 = await MainActor.run { () -> AppState in
+                let s = AppState()
+                s.menuBarConfig = MenuBarConfig(showNetwork: true, showCPU: true, showGPU: true, showMemory: true, showDisk: true)
+                s.isPopoverVisible = true
+                s.isPopoverVisible = false
+                s.isDetailWindowVisible = true
+                return s
+            }
+            defer { Task { @MainActor in stateOpt10.stop() } }
+            try await Task.sleep(for: .milliseconds(250))
+            await MainActor.run {
+                assertTrue(stateOpt10.cpuHistory.count == 0, "Immediate samples do not append cpuHistory")
+                assertTrue(stateOpt10.networkDownloadHistory.count == 0, "Immediate samples do not append networkDownloadHistory")
+                assertTrue(stateOpt10.gpuHistory.count == 0, "Immediate samples do not append gpuHistory")
+                assertTrue(stateOpt10.memoryHistory.count == 0, "Immediate samples do not append memoryHistory")
+                assertTrue(stateOpt10.diskReadHistory.count == 0, "Immediate samples do not append diskReadHistory")
+                stateOpt10.stop()
+            }
+
+            // Verificar que despertar tras suspensión reprograma el timer a +1 s y no dispara tick vencido inmediato
+            let wakeState = await MainActor.run { () -> AppState in
+                let s = AppState()
+                s.menuBarConfig = MenuBarConfig(showNetwork: true, showCPU: true)
+                s.start()
+                s.handleSystemPowerEvent(.screensDidSleep)
+                return s
+            }
+            defer { Task { @MainActor in wakeState.stop() } }
+            try await Task.sleep(for: .milliseconds(1150))
+            await MainActor.run {
+                wakeState.handleSystemPowerEvent(.screensDidWake)
+            }
+            try await Task.sleep(for: .milliseconds(250))
+            await MainActor.run {
+                assertTrue(wakeState.cpuHistory.count == 0, "Wake reschedules overdue timer without immediate CPU history spike")
+                assertTrue(wakeState.networkDownloadHistory.count == 0, "Wake reschedules overdue timer without immediate network history spike")
+                wakeState.stop()
+            }
+            print("✓ Sampling Coordination Tests (OPT-10) OK")
         }
 
         print("\n✅ Todas las pruebas pasaron correctamente.")
