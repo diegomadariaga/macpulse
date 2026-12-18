@@ -341,59 +341,94 @@ public struct UpdateService: Sendable {
         return .success(standardized)
     }
 
+    /// Genera el script `/bin/sh` que espera el cierre del PID actual,
+    /// reemplaza atómicamente el `.app` (con rollback si falla) y relanza MacPulse.
+    public static func makeInstallerScript() -> String {
+        """
+        #!/bin/sh
+        set -eu
+
+        OLD_PID="$1"
+        NEW_APP="$2"
+        TARGET_APP="$3"
+        BACKUP_APP="$4"
+        STAGING_DIR="$5"
+        OPEN_BIN="${6:-/usr/bin/open}"
+        RELAUNCH_DELAY="${7:-0.5}"
+        RETRY_DELAY="${8:-0.5}"
+        MAX_ATTEMPTS="${9:-5}"
+
+        cleanup() {
+            rm -rf "$STAGING_DIR"
+        }
+        trap cleanup EXIT
+
+        # Esperar hasta 15 segundos a que MacPulse cierre limpiamente
+        COUNT=0
+        while kill -0 "$OLD_PID" 2>/dev/null; do
+            if [ "$COUNT" -ge 150 ]; then
+                kill -TERM "$OLD_PID" 2>/dev/null || true
+                sleep 0.5
+                break
+            fi
+            sleep 0.1
+            COUNT=$((COUNT + 1))
+        done
+
+        rm -rf "$BACKUP_APP"
+
+        if [ -d "$TARGET_APP" ]; then
+            mv "$TARGET_APP" "$BACKUP_APP"
+        fi
+
+        if mv "$NEW_APP" "$TARGET_APP"; then
+            /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
+            rm -rf "$BACKUP_APP"
+
+            # Dar margen a LaunchServices/CAS para procesar la salida del proceso anterior
+            # y la re-indexación del bundle recién reemplazado antes de relanzar.
+            sleep "$RELAUNCH_DELAY"
+
+            ATTEMPT=1
+            while [ "$ATTEMPT" -le "$MAX_ATTEMPTS" ]; do
+                if "$OPEN_BIN" -n "$TARGET_APP"; then
+                    exit 0
+                fi
+                if [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+                    sleep "$RETRY_DELAY"
+                fi
+                ATTEMPT=$((ATTEMPT + 1))
+            done
+            exit 1
+        else
+            if [ -d "$BACKUP_APP" ] && [ ! -d "$TARGET_APP" ]; then
+                mv "$BACKUP_APP" "$TARGET_APP" || true
+            fi
+            exit 1
+        fi
+        """
+    }
+
     /// Lanza un script `/bin/sh` desacoplado que espera el cierre del PID actual,
     /// reemplaza atómicamente el `.app` (con rollback si falla) y vuelve a abrir MacPulse.
     public func launchInstallerAndRelaunch(
         newAppURL: URL,
         targetAppURL: URL,
         stagingDirectory: URL,
-        currentPID: Int32 = ProcessInfo.processInfo.processIdentifier
+        currentPID: Int32 = ProcessInfo.processInfo.processIdentifier,
+        openExecutablePath: String = "/usr/bin/open",
+        relaunchDelaySeconds: Double = 0.5,
+        relaunchRetryDelaySeconds: Double = 0.5,
+        maxRelaunchAttempts: Int = 5
     ) throws {
         let scriptURL = stagingDirectory.appendingPathComponent("apply-update.sh")
         let parentDir = targetAppURL.deletingLastPathComponent().path
         let backupPath = "\(parentDir)/.MacPulse.app.backup.\(currentPID)"
-
-        let script = """
-            #!/bin/sh
-            set -eu
-
-            OLD_PID="$1"
-            NEW_APP="$2"
-            TARGET_APP="$3"
-            BACKUP_APP="$4"
-            STAGING_DIR="$5"
-
-            # Esperar hasta 15 segundos a que MacPulse cierre limpiamente
-            COUNT=0
-            while kill -0 "$OLD_PID" 2>/dev/null; do
-                if [ "$COUNT" -ge 150 ]; then
-                    kill -TERM "$OLD_PID" 2>/dev/null || true
-                    sleep 0.5
-                    break
-                fi
-                sleep 0.1
-                COUNT=$((COUNT + 1))
-            done
-
-            rm -rf "$BACKUP_APP"
-
-            if [ -d "$TARGET_APP" ]; then
-                mv "$TARGET_APP" "$BACKUP_APP"
-            fi
-
-            if mv "$NEW_APP" "$TARGET_APP"; then
-                /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
-                rm -rf "$BACKUP_APP"
-                rm -rf "$STAGING_DIR"
-                /usr/bin/open "$TARGET_APP"
-            else
-                if [ -d "$BACKUP_APP" ] && [ ! -d "$TARGET_APP" ]; then
-                    mv "$BACKUP_APP" "$TARGET_APP" || true
-                fi
-                rm -rf "$STAGING_DIR"
-                exit 1
-            fi
-            """
+        let script = Self.makeInstallerScript()
+        let posixLocale = Locale(identifier: "en_US_POSIX")
+        let formattedRelaunchDelay = String(format: "%.3f", locale: posixLocale, max(0, relaunchDelaySeconds))
+        let formattedRetryDelay = String(format: "%.3f", locale: posixLocale, max(0, relaunchRetryDelaySeconds))
+        let boundedAttempts = max(1, maxRelaunchAttempts)
 
         do {
             try script.write(to: scriptURL, atomically: true, encoding: .utf8)
@@ -408,7 +443,11 @@ public struct UpdateService: Sendable {
                 newAppURL.path,
                 targetAppURL.path,
                 backupPath,
-                stagingDirectory.path
+                stagingDirectory.path,
+                openExecutablePath,
+                formattedRelaunchDelay,
+                formattedRetryDelay,
+                String(boundedAttempts)
             ]
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
