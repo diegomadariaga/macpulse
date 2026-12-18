@@ -223,7 +223,90 @@ struct MacPulseTestRunner {
         if case .success = UpdateService.validateInstallTarget(bundleURL: URL(fileURLWithPath: "/tmp/MacPulse")) {
             assertTrue(false, "Non-.app should be rejected")
         }
-        print("✓ UpdateTests: SemVer, GitHub Release JSON, SHA-256 y validación OK")
+        do {
+            let script = UpdateService.makeInstallerScript()
+            assertTrue(script.contains("\"$OPEN_BIN\" -n \"$TARGET_APP\""), "Installer script uses open -n")
+
+            let fm = FileManager.default
+            let rootDir = fm.temporaryDirectory
+                .appendingPathComponent("macpulse-relaunch-test-\(UUID().uuidString)", isDirectory: true)
+            try fm.createDirectory(at: rootDir, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: rootDir) }
+
+            let appsDir = rootDir.appendingPathComponent("Applications", isDirectory: true)
+            let targetAppURL = appsDir.appendingPathComponent("MacPulse.app", isDirectory: true)
+            let stagingDir = rootDir.appendingPathComponent("staging", isDirectory: true)
+            let newAppURL = stagingDir.appendingPathComponent("extracted/MacPulse.app", isDirectory: true)
+
+            try fm.createDirectory(at: targetAppURL, withIntermediateDirectories: true)
+            try fm.createDirectory(at: newAppURL, withIntermediateDirectories: true)
+            try "1.0.0".write(to: targetAppURL.appendingPathComponent("version.txt"), atomically: true, encoding: .utf8)
+            try "2.0.0".write(to: newAppURL.appendingPathComponent("version.txt"), atomically: true, encoding: .utf8)
+
+            let callsLogURL = rootDir.appendingPathComponent("open-calls.log")
+            let countFileURL = rootDir.appendingPathComponent("open-count.txt")
+            let doneFlagURL = rootDir.appendingPathComponent("relaunch-succeeded.flag")
+            let mockOpenURL = rootDir.appendingPathComponent("mock-open.sh")
+
+            let mockOpenScript = """
+                #!/bin/sh
+                set -eu
+                COUNT_FILE="\(countFileURL.path)"
+                LOG_FILE="\(callsLogURL.path)"
+                DONE_FILE="\(doneFlagURL.path)"
+                COUNT=0
+                if [ -f "$COUNT_FILE" ]; then
+                    COUNT=$(cat "$COUNT_FILE")
+                fi
+                COUNT=$((COUNT + 1))
+                printf '%s' "$COUNT" > "$COUNT_FILE"
+                printf '%s\\n' "$*" >> "$LOG_FILE"
+                if [ "$COUNT" -lt 2 ]; then
+                    exit 1
+                fi
+                touch "$DONE_FILE"
+                exit 0
+                """
+            try mockOpenScript.write(to: mockOpenURL, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: mockOpenURL.path)
+
+            let dummyProcess = Process()
+            dummyProcess.executableURL = URL(fileURLWithPath: "/bin/sleep")
+            dummyProcess.arguments = ["0.15"]
+            try dummyProcess.run()
+            let oldPID = dummyProcess.processIdentifier
+
+            let updateSvc = UpdateService()
+            try updateSvc.launchInstallerAndRelaunch(
+                newAppURL: newAppURL,
+                targetAppURL: targetAppURL,
+                stagingDirectory: stagingDir,
+                currentPID: oldPID,
+                openExecutablePath: mockOpenURL.path,
+                relaunchDelaySeconds: 0.05,
+                relaunchRetryDelaySeconds: 0.05,
+                maxRelaunchAttempts: 4
+            )
+
+            let deadline = Date().addingTimeInterval(5.0)
+            while Date() < deadline {
+                if fm.fileExists(atPath: doneFlagURL.path) && !fm.fileExists(atPath: stagingDir.path) {
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            dummyProcess.waitUntilExit()
+
+            assertTrue(fm.fileExists(atPath: doneFlagURL.path), "Installer relaunch succeeded after retry")
+            assertTrue(!fm.fileExists(atPath: stagingDir.path), "Installer cleaned up staging directory")
+            let installedVersion = try String(contentsOf: targetAppURL.appendingPathComponent("version.txt"), encoding: .utf8)
+            assertTrue(installedVersion == "2.0.0", "Installer swapped app bundle atomically")
+            let logLines = try String(contentsOf: callsLogURL, encoding: .utf8)
+                .split(separator: "\n")
+                .map(String.init)
+            assertTrue(logLines == ["-n \(targetAppURL.path)", "-n \(targetAppURL.path)"], "Installer retried with -n (got \(logLines))")
+        }
+        print("✓ UpdateTests: SemVer, GitHub Release JSON, SHA-256, validación y relanzamiento OK")
 
         // 11. LaunchAtLogin
         let launchTempDir = FileManager.default.temporaryDirectory
