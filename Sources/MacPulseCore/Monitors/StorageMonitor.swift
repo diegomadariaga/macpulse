@@ -23,8 +23,21 @@ public final class StorageMonitor: @unchecked Sendable {
     private var cachedVolumes: [VolumeSnapshot] = []
     private var lastVolumeRefreshTime: CFAbsoluteTime = 0
     private var cachedHasPurgeableData: Bool = false
+    private var cachedBlockDrivers: [io_service_t] = []
+    private var blockDriversNeedRefresh: Bool = true
 
     public init() {}
+
+    deinit {
+        releaseCachedBlockDrivers()
+    }
+
+    public func invalidateBlockDriverCache() {
+        lock.lock()
+        releaseCachedBlockDrivers()
+        blockDriversNeedRefresh = true
+        lock.unlock()
+    }
 
     public func sample(
         forceVolumeRefresh: Bool = false,
@@ -33,6 +46,11 @@ public final class StorageMonitor: @unchecked Sendable {
     ) -> StorageMetrics {
         lock.lock()
         defer { lock.unlock() }
+
+        if forceVolumeRefresh {
+            releaseCachedBlockDrivers()
+            blockDriversNeedRefresh = true
+        }
 
         let now = CFAbsoluteTimeGetCurrent()
         let ttl: CFAbsoluteTime = includePurgeable ? 30.0 : 60.0
@@ -69,27 +87,83 @@ public final class StorageMonitor: @unchecked Sendable {
     }
 
     private func sampleDiskIO(now: CFAbsoluteTime) -> (read: Double, write: Double) {
+        if blockDriversNeedRefresh || cachedBlockDrivers.isEmpty {
+            discoverBlockDrivers()
+        }
+
+        var (totalRead, totalWrite, hadFailure) = readCachedBlockDrivers()
+        if hadFailure {
+            discoverBlockDrivers()
+            if !cachedBlockDrivers.isEmpty {
+                (totalRead, totalWrite, _) = readCachedBlockDrivers()
+            }
+        }
+
+        defer {
+            previousReadBytes = totalRead
+            previousWriteBytes = totalWrite
+            lastIOTime = now
+        }
+
+        guard let prevRead = previousReadBytes,
+            let prevWrite = previousWriteBytes,
+            let prevTime = lastIOTime
+        else {
+            return (0, 0)
+        }
+
+        let elapsed = max(0.05, now - prevTime)
+        let deltaRead = totalRead >= prevRead ? Double(totalRead - prevRead) : 0
+        let deltaWrite = totalWrite >= prevWrite ? Double(totalWrite - prevWrite) : 0
+        return (deltaRead / elapsed, deltaWrite / elapsed)
+    }
+
+    private func discoverBlockDrivers() {
+        releaseCachedBlockDrivers()
+        blockDriversNeedRefresh = false
+
         var iterator: io_iterator_t = 0
         guard let matching = IOServiceMatching("IOBlockStorageDriver") else {
-            return (0, 0)
+            return
         }
         let kr = IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator)
         guard kr == KERN_SUCCESS else {
-            return (0, 0)
+            return
         }
         defer { IOObjectRelease(iterator) }
-
-        var totalRead: UInt64 = 0
-        var totalWrite: UInt64 = 0
 
         while true {
             let service = IOIteratorNext(iterator)
             if service == 0 { break }
-            defer { IOObjectRelease(service) }
+            // Solo cachear drivers con Statistics disponible (evita re-descubrimiento en cada tick por lectores vacíos)
+            guard let statsRef = IORegistryEntryCreateCFProperty(service, Self.statsKey, kCFAllocatorDefault, 0),
+                statsRef.takeRetainedValue() is NSDictionary
+            else {
+                IOObjectRelease(service)
+                continue
+            }
+            cachedBlockDrivers.append(service)
+        }
+    }
 
+    private func releaseCachedBlockDrivers() {
+        for service in cachedBlockDrivers {
+            IOObjectRelease(service)
+        }
+        cachedBlockDrivers.removeAll(keepingCapacity: true)
+    }
+
+    private func readCachedBlockDrivers() -> (totalRead: UInt64, totalWrite: UInt64, hadFailure: Bool) {
+        var totalRead: UInt64 = 0
+        var totalWrite: UInt64 = 0
+        var hadFailure = false
+
+        for service in cachedBlockDrivers {
             // Solicitar únicamente Statistics en vez de todo el diccionario IOKit
             guard let statsRef = IORegistryEntryCreateCFProperty(service, Self.statsKey, kCFAllocatorDefault, 0),
-                  let stats = statsRef.takeRetainedValue() as? NSDictionary else {
+                let stats = statsRef.takeRetainedValue() as? NSDictionary
+            else {
+                hadFailure = true
                 continue
             }
 
@@ -101,22 +175,7 @@ public final class StorageMonitor: @unchecked Sendable {
             }
         }
 
-        defer {
-            previousReadBytes = totalRead
-            previousWriteBytes = totalWrite
-            lastIOTime = now
-        }
-
-        guard let prevRead = previousReadBytes,
-              let prevWrite = previousWriteBytes,
-              let prevTime = lastIOTime else {
-            return (0, 0)
-        }
-
-        let elapsed = max(0.05, now - prevTime)
-        let deltaRead = totalRead >= prevRead ? Double(totalRead - prevRead) : 0
-        let deltaWrite = totalWrite >= prevWrite ? Double(totalWrite - prevWrite) : 0
-        return (deltaRead / elapsed, deltaWrite / elapsed)
+        return (totalRead, totalWrite, hadFailure)
     }
 
     /// Lectura ultra ligera del volumen raíz mediante statfs (sin disparar CacheDelete XPC).
@@ -143,10 +202,12 @@ public final class StorageMonitor: @unchecked Sendable {
     }
 
     private static func fetchMountedVolumes() -> [VolumeSnapshot] {
-        guard let urls = FileManager.default.mountedVolumeURLs(
-            includingResourceValuesForKeys: fullVolumeKeys,
-            options: [.skipHiddenVolumes]
-        ) else {
+        guard
+            let urls = FileManager.default.mountedVolumeURLs(
+                includingResourceValuesForKeys: fullVolumeKeys,
+                options: [.skipHiddenVolumes]
+            )
+        else {
             return []
         }
 
@@ -158,8 +219,9 @@ public final class StorageMonitor: @unchecked Sendable {
             if path.hasPrefix("/System/Volumes/") { continue }
 
             guard let values = try? url.resourceValues(forKeys: fullVolumeKeySet),
-                  let totalInt = values.volumeTotalCapacity,
-                  totalInt > 0 else {
+                let totalInt = values.volumeTotalCapacity,
+                totalInt > 0
+            else {
                 continue
             }
 
@@ -180,18 +242,19 @@ public final class StorageMonitor: @unchecked Sendable {
             let isRemovable = (values.volumeIsRemovable ?? false) || (values.volumeIsEjectable ?? false) || (!isInternal && !isRoot)
             let name = values.volumeName ?? (isRoot ? "Macintosh HD" : url.lastPathComponent)
 
-            results.append(VolumeSnapshot(
-                name: name,
-                mountPath: path,
-                totalBytes: totalBytes,
-                availableBytes: importantAvail,
-                strictFreeBytes: strictFree,
-                purgeableBytes: purgeable,
-                usedBytes: usedBytes,
-                isInternal: isInternal,
-                isRemovable: isRemovable,
-                isRoot: isRoot
-            ))
+            results.append(
+                VolumeSnapshot(
+                    name: name,
+                    mountPath: path,
+                    totalBytes: totalBytes,
+                    availableBytes: importantAvail,
+                    strictFreeBytes: strictFree,
+                    purgeableBytes: purgeable,
+                    usedBytes: usedBytes,
+                    isInternal: isInternal,
+                    isRemovable: isRemovable,
+                    isRoot: isRoot
+                ))
         }
 
         results.sort { lhs, rhs in

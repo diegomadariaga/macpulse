@@ -10,8 +10,13 @@ public final class ProcessMonitor: @unchecked Sendable {
 
     private let lock = NSLock()
     private var previousCPUTimeNs: [Int32: UInt64] = [:]
+    private var scratchCPUTimeNs: [Int32: UInt64] = [:]
     private var cachedNames: [Int32: String] = [:]
+    private var deadPIDs: [Int32] = []
     private var pidBuffer: [Int32] = []
+    private var nameBuffer = [UInt8](repeating: 0, count: 256)
+    private var pathBuffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN))
+    private var sampleCounter: Int = 0
     private var lastSampleTime: CFAbsoluteTime?
     private let timebaseNumer: UInt64
     private let timebaseDenom: UInt64
@@ -49,8 +54,10 @@ public final class ProcessMonitor: @unchecked Sendable {
         }
 
         let pidCount = Int(bytesReturned) / MemoryLayout<Int32>.stride
-        var currentCPUTimeNs: [Int32: UInt64] = [:]
-        currentCPUTimeNs.reserveCapacity(pidCount)
+        scratchCPUTimeNs.removeAll(keepingCapacity: true)
+        if scratchCPUTimeNs.capacity < pidCount {
+            scratchCPUTimeNs.reserveCapacity(pidCount)
+        }
 
         var topCPUEntries: [RawProcessEntry] = []
         topCPUEntries.reserveCapacity(limit + 1)
@@ -71,7 +78,7 @@ public final class ProcessMonitor: @unchecked Sendable {
 
             let totalTicks = taskInfo.pti_total_user &+ taskInfo.pti_total_system
             let totalNs = (totalTicks / timebaseDenom) * timebaseNumer + ((totalTicks % timebaseDenom) * timebaseNumer) / timebaseDenom
-            currentCPUTimeNs[pid] = totalNs
+            scratchCPUTimeNs[pid] = totalNs
 
             var cpuPct: Double = 0
             if let elapsedNs, let prevNs = previousCPUTimeNs[pid], totalNs >= prevNs {
@@ -89,17 +96,24 @@ public final class ProcessMonitor: @unchecked Sendable {
             insertTopK(entry, into: &topMemEntries, limit: limit) { $0.memoryBytes > $1.memoryBytes }
         }
 
-        previousCPUTimeNs = currentCPUTimeNs
+        swap(&previousCPUTimeNs, &scratchCPUTimeNs)
 
-        // Purgar caché de nombres para PIDs que ya terminaron
-        if !cachedNames.isEmpty {
-            cachedNames = cachedNames.filter { currentCPUTimeNs[$0.key] != nil }
+        // Purgar caché de nombres in-place cada 30 muestras para evitar realojar el diccionario en cada tick
+        sampleCounter &+= 1
+        if sampleCounter >= 30 {
+            sampleCounter = 0
+            if !cachedNames.isEmpty {
+                deadPIDs.removeAll(keepingCapacity: true)
+                for pid in cachedNames.keys where previousCPUTimeNs[pid] == nil {
+                    deadPIDs.append(pid)
+                }
+                for pid in deadPIDs {
+                    cachedNames.removeValue(forKey: pid)
+                }
+            }
         }
 
         // Fase 2: resolver proc_name (y proc_pidpath solo como fallback) únicamente para los <= 2*K ganadores
-        var nameBuffer = [UInt8](repeating: 0, count: 256)
-        var pathBuffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN))
-
         func resolveName(for pid: Int32) -> String {
             if let cached = cachedNames[pid] {
                 return cached
@@ -111,7 +125,8 @@ public final class ProcessMonitor: @unchecked Sendable {
             }
             var procName = ""
             if nameLen > 0 {
-                let end = nameBuffer.firstIndex(of: 0) ?? nameBuffer.endIndex
+                let safeLen = min(Int(nameLen), nameBuffer.count)
+                let end = nameBuffer[..<safeLen].firstIndex(of: 0) ?? safeLen
                 procName = String(decoding: nameBuffer[..<end], as: UTF8.self)
             }
 
@@ -121,7 +136,8 @@ public final class ProcessMonitor: @unchecked Sendable {
                     proc_pidpath(pid, rawBuf.baseAddress, UInt32(rawBuf.count))
                 }
                 if pathLen > 0 {
-                    let end = pathBuffer.firstIndex(of: 0) ?? pathBuffer.endIndex
+                    let safeLen = min(Int(pathLen), pathBuffer.count)
+                    let end = pathBuffer[..<safeLen].firstIndex(of: 0) ?? safeLen
                     let pathStr = String(decoding: pathBuffer[..<end], as: UTF8.self)
                     procName = (pathStr as NSString).lastPathComponent
                 }

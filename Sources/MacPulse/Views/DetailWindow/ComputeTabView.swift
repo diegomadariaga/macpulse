@@ -38,7 +38,7 @@ struct ComputeTabView: View {
                 }
 
                 SparklineView(
-                    series: [SparklineSeries(values: appState.cpuHistory.elements, color: .indigo)],
+                    series: [SparklineSeries(values: appState.cpuHistory, color: .indigo)],
                     maxValue: 100,
                     showGrid: true
                 )
@@ -94,7 +94,7 @@ struct ComputeTabView: View {
                 }
 
                 SparklineView(
-                    series: [SparklineSeries(values: appState.gpuHistory.elements, color: .purple)],
+                    series: [SparklineSeries(values: appState.gpuHistory, color: .purple)],
                     maxValue: 100,
                     showGrid: true
                 )

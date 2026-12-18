@@ -6,7 +6,7 @@ public struct RingBuffer<Element: Sendable>: Sendable {
     private var head: Int = 0
 
     public init(capacity: Int = 60) {
-        self.capacity = max(1, capacity)
+        self.capacity = Swift.max(1, capacity)
         self.storage.reserveCapacity(self.capacity)
     }
 
@@ -53,6 +53,23 @@ public struct RingBuffer<Element: Sendable>: Sendable {
     public mutating func removeAll() {
         storage.removeAll(keepingCapacity: true)
         head = 0
+    }
+}
+
+extension RingBuffer: RandomAccessCollection {
+    public var startIndex: Int { 0 }
+    public var endIndex: Int { storage.count }
+
+    public func index(after i: Int) -> Int { i + 1 }
+    public func index(before i: Int) -> Int { i - 1 }
+
+    public subscript(position: Int) -> Element {
+        precondition(position >= 0 && position < storage.count, "RingBuffer index out of range")
+        if storage.count < capacity || head == 0 {
+            return storage[position]
+        }
+        let physicalIndex = head + position
+        return storage[physicalIndex < capacity ? physicalIndex : (physicalIndex - capacity)]
     }
 }
 

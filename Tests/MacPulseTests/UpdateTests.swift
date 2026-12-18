@@ -1,4 +1,5 @@
 import XCTest
+import CryptoKit
 @testable import MacPulseCore
 
 final class UpdateTests: XCTestCase {
@@ -18,33 +19,33 @@ final class UpdateTests: XCTestCase {
 
     func testParseGitHubReleasePrefersZipAndMatchesSha() throws {
         let json = """
-        {
-          "tag_name": "v1.3.0",
-          "name": "MacPulse v1.3.0",
-          "body": "Mejoras de rendimiento",
-          "html_url": "https://github.com/diegomadariaga/macpulse/releases/tag/v1.3.0",
-          "draft": false,
-          "published_at": "2026-12-09T14:00:00Z",
-          "assets": [
             {
-              "name": "MacPulse.dmg",
-              "browser_download_url": "https://example.com/MacPulse.dmg"
-            },
-            {
-              "name": "MacPulse.dmg.sha256",
-              "browser_download_url": "https://example.com/MacPulse.dmg.sha256"
-            },
-            {
-              "name": "MacPulse.zip",
-              "browser_download_url": "https://example.com/MacPulse.zip"
-            },
-            {
-              "name": "MacPulse.zip.sha256",
-              "browser_download_url": "https://example.com/MacPulse.zip.sha256"
+              "tag_name": "v1.3.0",
+              "name": "MacPulse v1.3.0",
+              "body": "Mejoras de rendimiento",
+              "html_url": "https://github.com/diegomadariaga/macpulse/releases/tag/v1.3.0",
+              "draft": false,
+              "published_at": "2026-12-09T14:00:00Z",
+              "assets": [
+                {
+                  "name": "MacPulse.dmg",
+                  "browser_download_url": "https://example.com/MacPulse.dmg"
+                },
+                {
+                  "name": "MacPulse.dmg.sha256",
+                  "browser_download_url": "https://example.com/MacPulse.dmg.sha256"
+                },
+                {
+                  "name": "MacPulse.zip",
+                  "browser_download_url": "https://example.com/MacPulse.zip"
+                },
+                {
+                  "name": "MacPulse.zip.sha256",
+                  "browser_download_url": "https://example.com/MacPulse.zip.sha256"
+                }
+              ]
             }
-          ]
-        }
-        """
+            """
 
         let release = try UpdateService.parseGitHubReleaseJSON(Data(json.utf8))
         XCTAssertEqual(release.version, SemVer("1.3.0"))
@@ -55,24 +56,24 @@ final class UpdateTests: XCTestCase {
 
     func testParseGitHubReleaseFallsBackToDmg() throws {
         let json = """
-        {
-          "tag_name": "v1.1.0",
-          "name": "MacPulse v1.1.0",
-          "body": "",
-          "html_url": "https://github.com/diegomadariaga/macpulse/releases/tag/v1.1.0",
-          "draft": false,
-          "assets": [
             {
-              "name": "MacPulse.dmg",
-              "browser_download_url": "https://example.com/MacPulse.dmg"
-            },
-            {
-              "name": "MacPulse.dmg.sha256",
-              "browser_download_url": "https://example.com/MacPulse.dmg.sha256"
+              "tag_name": "v1.1.0",
+              "name": "MacPulse v1.1.0",
+              "body": "",
+              "html_url": "https://github.com/diegomadariaga/macpulse/releases/tag/v1.1.0",
+              "draft": false,
+              "assets": [
+                {
+                  "name": "MacPulse.dmg",
+                  "browser_download_url": "https://example.com/MacPulse.dmg"
+                },
+                {
+                  "name": "MacPulse.dmg.sha256",
+                  "browser_download_url": "https://example.com/MacPulse.dmg.sha256"
+                }
+              ]
             }
-          ]
-        }
-        """
+            """
 
         let release = try UpdateService.parseGitHubReleaseJSON(Data(json.utf8))
         XCTAssertEqual(release.assetKind, .dmg)
@@ -98,4 +99,128 @@ final class UpdateTests: XCTestCase {
             XCTFail("Expected translocated path to be rejected")
         }
     }
+
+    func testComputeSHA256HexInChunks() throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macpulse-sha256-test-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let payload = Data((0..<700_000).map { UInt8($0 & 0xFF) })
+        try payload.write(to: tempURL)
+
+        let expected = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        let computed = try UpdateService.computeSHA256Hex(of: tempURL, chunkSize: 256 * 1024)
+        XCTAssertEqual(computed, expected)
+    }
+
+    func testDownloadAssetReportsProgressAndComputesSHA256() async throws {
+        let payload = Data((0..<600_000).map { UInt8(($0 * 7) & 0xFF) })
+        ChunkedDownloadStubProtocol.setPayload(payload)
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ChunkedDownloadStubProtocol.self]
+        let session = URLSession(configuration: config)
+        let service = UpdateService(session: session)
+
+        let release = UpdateRelease(
+            version: SemVer(major: 2, minor: 0, patch: 0),
+            tagName: "v2.0.0",
+            title: "MacPulse v2.0.0",
+            notes: "",
+            htmlURL: URL(string: "https://example.test/release")!,
+            assetURL: URL(string: "https://example.test/MacPulse.zip")!,
+            assetName: "MacPulse.zip",
+            assetKind: .zip,
+            sha256URL: nil,
+            publishedAt: nil
+        )
+
+        let stagingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macpulse-dl-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+
+        let recorder = ProgressRecorder()
+        let (fileURL, sha256Hex) = try await service.downloadAsset(for: release, into: stagingDir) { value in
+            recorder.record(value)
+        }
+
+        let expected = SHA256.hash(data: payload).map { String(format: "%02x", $0) }.joined()
+        XCTAssertEqual(sha256Hex, expected)
+        XCTAssertEqual(try Data(contentsOf: fileURL), payload)
+
+        let values = recorder.snapshot()
+        XCTAssertTrue(values.contains(where: { $0 > 0 && $0 < 1.0 }), "Expected intermediate progress updates, got \(values)")
+        XCTAssertEqual(values.last, 1.0)
+    }
+}
+
+private final class ProgressRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Double] = []
+
+    func record(_ value: Double) {
+        lock.lock()
+        values.append(value)
+        lock.unlock()
+    }
+
+    func snapshot() -> [Double] {
+        lock.lock()
+        defer { lock.unlock() }
+        return values
+    }
+}
+
+private final class ChunkedDownloadStubProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var stubPayload = Data()
+
+    static func setPayload(_ data: Data) {
+        lock.lock()
+        stubPayload = data
+        lock.unlock()
+    }
+
+    private static func currentPayload() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return stubPayload
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let payload = Self.currentPayload()
+        guard let url = request.url,
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Length": "\(payload.count)"]
+            )
+        else {
+            return
+        }
+
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+
+        let chunkSize = max(1, payload.count / 5)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            var offset = 0
+            while offset < payload.count {
+                let end = min(offset + chunkSize, payload.count)
+                self.client?.urlProtocol(self, didLoad: payload[offset..<end])
+                offset = end
+                if offset < payload.count {
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+            }
+            self.client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
 }

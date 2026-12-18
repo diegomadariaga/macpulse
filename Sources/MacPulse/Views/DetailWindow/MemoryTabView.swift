@@ -22,7 +22,8 @@ struct MemoryTabView: View {
                 title: "Uso de memoria física",
                 systemImage: "memorychip",
                 accent: .teal,
-                trailingText: "\(Formatting.memoryBytes(appState.memory.usedBytes)) / \(Formatting.memoryBytes(appState.memory.totalBytes)) (\(Formatting.percent(appState.memory.usagePercent, decimals: 1)))"
+                trailingText:
+                    "\(Formatting.memoryBytes(appState.memory.usedBytes)) / \(Formatting.memoryBytes(appState.memory.totalBytes)) (\(Formatting.percent(appState.memory.usagePercent, decimals: 1)))"
             ) {
                 MemorySegmentedBar(memory: appState.memory)
                     .frame(height: 14)
@@ -37,17 +38,19 @@ struct MemoryTabView: View {
                         Text("Swap usado")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text(appState.memory.swapTotalBytes > 0
-                             ? "\(Formatting.memoryBytes(appState.memory.swapUsedBytes)) / \(Formatting.memoryBytes(appState.memory.swapTotalBytes))"
-                             : Formatting.memoryBytes(appState.memory.swapUsedBytes))
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
+                        Text(
+                            appState.memory.swapTotalBytes > 0
+                                ? "\(Formatting.memoryBytes(appState.memory.swapUsedBytes)) / \(Formatting.memoryBytes(appState.memory.swapTotalBytes))"
+                                : Formatting.memoryBytes(appState.memory.swapUsedBytes)
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
                     }
                 }
                 .padding(.top, 2)
 
                 SparklineView(
-                    series: [SparklineSeries(values: appState.memoryHistory.elements, color: .teal)],
+                    series: [SparklineSeries(values: appState.memoryHistory, color: .teal)],
                     maxValue: 100,
                     showGrid: true
                 )

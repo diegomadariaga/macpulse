@@ -62,15 +62,18 @@ public struct UpdateService: Sendable {
         }
 
         guard !payload.draft,
-              let version = SemVer(payload.tagName),
-              let htmlURL = URL(string: payload.htmlURL) else {
+            let version = SemVer(payload.tagName),
+            let htmlURL = URL(string: payload.htmlURL)
+        else {
             throw UpdateError.invalidResponse
         }
 
         // Preferir MacPulse.zip (más rápido y limpio), fallback a MacPulse.dmg
-        let zipAsset = payload.assets.first { $0.name.lowercased() == "macpulse.zip" }
+        let zipAsset =
+            payload.assets.first { $0.name.lowercased() == "macpulse.zip" }
             ?? payload.assets.first { $0.name.lowercased().hasSuffix(".zip") && $0.name.lowercased().contains("macpulse") }
-        let dmgAsset = payload.assets.first { $0.name.lowercased() == "macpulse.dmg" }
+        let dmgAsset =
+            payload.assets.first { $0.name.lowercased() == "macpulse.dmg" }
             ?? payload.assets.first { $0.name.lowercased().hasSuffix(".dmg") && $0.name.lowercased().contains("macpulse") }
 
         let selectedAsset: GitHubAssetPayload
@@ -107,7 +110,7 @@ public struct UpdateService: Sendable {
         )
     }
 
-    // MARK: - Descarga con progreso y SHA-256 en streaming
+    // MARK: - Descarga nativa con progreso y SHA-256 por bloques de 256 KB
 
     public func downloadAsset(
         for release: UpdateRelease,
@@ -118,63 +121,66 @@ public struct UpdateService: Sendable {
         request.setValue("MacPulse-Updater", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 120
 
-        let asyncBytes: URLSession.AsyncBytes
+        let delegate = DownloadProgressDelegate(onProgress: onProgress)
+        defer { delegate.invalidateObservation() }
+        let tempURL: URL
         let response: URLResponse
         do {
-            (asyncBytes, response) = try await session.bytes(for: request)
+            (tempURL, response) = try await session.download(for: request, delegate: delegate)
         } catch {
             throw UpdateError.networkFailure(error.localizedDescription)
         }
 
+        let fm = FileManager.default
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            try? fm.removeItem(at: tempURL)
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
             throw UpdateError.networkFailure("HTTP \(code) al descargar \(release.assetName)")
         }
 
         let destinationURL = directory.appendingPathComponent(release.assetName)
-        FileManager.default.createFile(atPath: destinationURL.path, contents: nil)
-        let fileHandle = try FileHandle(forWritingTo: destinationURL)
-        defer { try? fileHandle.close() }
-
-        let expectedLength = response.expectedContentLength
-        var receivedBytes: Int64 = 0
-        var hasher = SHA256()
-        var buffer = Data()
-        buffer.reserveCapacity(64 * 1024)
-        var lastReportedProgress: Double = -1
-
         do {
-            for try await byte in asyncBytes {
-                buffer.append(byte)
-                if buffer.count >= 64 * 1024 {
-                    try fileHandle.write(contentsOf: buffer)
-                    hasher.update(data: buffer)
-                    receivedBytes += Int64(buffer.count)
-                    buffer.removeAll(keepingCapacity: true)
+            if fm.fileExists(atPath: destinationURL.path) {
+                try fm.removeItem(at: destinationURL)
+            }
+            try fm.moveItem(at: tempURL, to: destinationURL)
+        } catch {
+            try? fm.removeItem(at: tempURL)
+            throw UpdateError.networkFailure(error.localizedDescription)
+        }
 
-                    if expectedLength > 0 {
-                        let progress = min(1.0, Double(receivedBytes) / Double(expectedLength))
-                        if progress - lastReportedProgress >= 0.02 || progress >= 1.0 {
-                            lastReportedProgress = progress
-                            onProgress(progress)
-                        }
-                    }
-                }
-            }
-            if !buffer.isEmpty {
-                try fileHandle.write(contentsOf: buffer)
-                hasher.update(data: buffer)
-                receivedBytes += Int64(buffer.count)
-                buffer.removeAll(keepingCapacity: false)
-            }
-            onProgress(1.0)
+        let hex: String
+        do {
+            hex = try Self.computeSHA256Hex(of: destinationURL)
         } catch {
             throw UpdateError.networkFailure(error.localizedDescription)
         }
 
-        let digest = hasher.finalize()
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        onProgress(1.0)
         return (destinationURL, hex)
+    }
+
+    /// Calcula el SHA-256 de un archivo en disco leyendo en bloques de 256 KB.
+    public static func computeSHA256Hex(of fileURL: URL, chunkSize: Int = 256 * 1024) throws -> String {
+        let handle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? handle.close() }
+
+        var hasher = SHA256()
+        let boundedChunkSize = max(1, chunkSize)
+
+        while true {
+            let hasMore: Bool = try autoreleasepool {
+                guard let chunk = try handle.read(upToCount: boundedChunkSize), !chunk.isEmpty else {
+                    return false
+                }
+                hasher.update(data: chunk)
+                return true
+            }
+            if !hasMore { break }
+        }
+
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - Verificación de checksum SHA-256
@@ -193,8 +199,9 @@ public struct UpdateService: Sendable {
         }
 
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let content = String(data: data, encoding: .utf8),
-              let expectedHex = Self.parseSHA256Text(content) else {
+            let content = String(data: data, encoding: .utf8),
+            let expectedHex = Self.parseSHA256Text(content)
+        else {
             throw UpdateError.invalidResponse
         }
 
@@ -204,14 +211,16 @@ public struct UpdateService: Sendable {
     }
 
     public static func parseSHA256Text(_ text: String) -> String? {
-        let token = text
+        let token =
+            text
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .split(whereSeparator: { $0.isWhitespace })
             .first
             .map(String.init)
 
         guard let hex = token, hex.count == 64,
-              hex.allSatisfy({ $0.isHexDigit }) else {
+            hex.allSatisfy({ $0.isHexDigit })
+        else {
             return nil
         }
         return hex.lowercased()
@@ -273,8 +282,9 @@ public struct UpdateService: Sendable {
 
         let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
         guard let plistData = try? Data(contentsOf: plistURL),
-              let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
-              let bundleID = plist["CFBundleIdentifier"] as? String else {
+            let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+            let bundleID = plist["CFBundleIdentifier"] as? String
+        else {
             throw UpdateError.invalidAppBundle("Info.plist ausente o ilegible.")
         }
 
@@ -290,36 +300,42 @@ public struct UpdateService: Sendable {
         let path = standardized.path
 
         guard standardized.pathExtension == "app" else {
-            return .failure(.nonUpdatableLocation(
-                "MacPulse no se está ejecutando desde un paquete .app instalado (modo desarrollo)."
-            ))
+            return .failure(
+                .nonUpdatableLocation(
+                    "MacPulse no se está ejecutando desde un paquete .app instalado (modo desarrollo)."
+                ))
         }
 
         if path.contains("/AppTranslocation/") {
-            return .failure(.nonUpdatableLocation(
-                "Mueve MacPulse.app a la carpeta Aplicaciones antes de usar la actualización automática."
-            ))
+            return .failure(
+                .nonUpdatableLocation(
+                    "Mueve MacPulse.app a la carpeta Aplicaciones antes de usar la actualización automática."
+                ))
         }
 
         if path.contains("/.Trash/") {
-            return .failure(.nonUpdatableLocation(
-                "MacPulse se está ejecutando desde la Papelera. Muévelo a Aplicaciones primero."
-            ))
+            return .failure(
+                .nonUpdatableLocation(
+                    "MacPulse se está ejecutando desde la Papelera. Muévelo a Aplicaciones primero."
+                ))
         }
 
         if let values = try? standardized.resourceValues(forKeys: [.volumeIsReadOnlyKey]),
-           values.volumeIsReadOnly == true {
-            return .failure(.nonUpdatableLocation(
-                "MacPulse se está ejecutando desde un volumen de solo lectura (como el DMG). Cópialo a Aplicaciones primero."
-            ))
+            values.volumeIsReadOnly == true
+        {
+            return .failure(
+                .nonUpdatableLocation(
+                    "MacPulse se está ejecutando desde un volumen de solo lectura (como el DMG). Cópialo a Aplicaciones primero."
+                ))
         }
 
         let parentDir = standardized.deletingLastPathComponent()
         let fm = FileManager.default
         guard fm.isWritableFile(atPath: parentDir.path) else {
-            return .failure(.nonUpdatableLocation(
-                "No tienes permisos de escritura en \(parentDir.path). Descarga la nueva versión manualmente desde GitHub."
-            ))
+            return .failure(
+                .nonUpdatableLocation(
+                    "No tienes permisos de escritura en \(parentDir.path). Descarga la nueva versión manualmente desde GitHub."
+                ))
         }
 
         return .success(standardized)
@@ -338,46 +354,46 @@ public struct UpdateService: Sendable {
         let backupPath = "\(parentDir)/.MacPulse.app.backup.\(currentPID)"
 
         let script = """
-        #!/bin/sh
-        set -eu
+            #!/bin/sh
+            set -eu
 
-        OLD_PID="$1"
-        NEW_APP="$2"
-        TARGET_APP="$3"
-        BACKUP_APP="$4"
-        STAGING_DIR="$5"
+            OLD_PID="$1"
+            NEW_APP="$2"
+            TARGET_APP="$3"
+            BACKUP_APP="$4"
+            STAGING_DIR="$5"
 
-        # Esperar hasta 15 segundos a que MacPulse cierre limpiamente
-        COUNT=0
-        while kill -0 "$OLD_PID" 2>/dev/null; do
-            if [ "$COUNT" -ge 150 ]; then
-                kill -TERM "$OLD_PID" 2>/dev/null || true
-                sleep 0.5
-                break
-            fi
-            sleep 0.1
-            COUNT=$((COUNT + 1))
-        done
+            # Esperar hasta 15 segundos a que MacPulse cierre limpiamente
+            COUNT=0
+            while kill -0 "$OLD_PID" 2>/dev/null; do
+                if [ "$COUNT" -ge 150 ]; then
+                    kill -TERM "$OLD_PID" 2>/dev/null || true
+                    sleep 0.5
+                    break
+                fi
+                sleep 0.1
+                COUNT=$((COUNT + 1))
+            done
 
-        rm -rf "$BACKUP_APP"
-
-        if [ -d "$TARGET_APP" ]; then
-            mv "$TARGET_APP" "$BACKUP_APP"
-        fi
-
-        if mv "$NEW_APP" "$TARGET_APP"; then
-            /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
             rm -rf "$BACKUP_APP"
-            rm -rf "$STAGING_DIR"
-            /usr/bin/open "$TARGET_APP"
-        else
-            if [ -d "$BACKUP_APP" ] && [ ! -d "$TARGET_APP" ]; then
-                mv "$BACKUP_APP" "$TARGET_APP" || true
+
+            if [ -d "$TARGET_APP" ]; then
+                mv "$TARGET_APP" "$BACKUP_APP"
             fi
-            rm -rf "$STAGING_DIR"
-            exit 1
-        fi
-        """
+
+            if mv "$NEW_APP" "$TARGET_APP"; then
+                /usr/bin/xattr -dr com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
+                rm -rf "$BACKUP_APP"
+                rm -rf "$STAGING_DIR"
+                /usr/bin/open "$TARGET_APP"
+            else
+                if [ -d "$BACKUP_APP" ] && [ ! -d "$TARGET_APP" ]; then
+                    mv "$BACKUP_APP" "$TARGET_APP" || true
+                fi
+                rm -rf "$STAGING_DIR"
+                exit 1
+            fi
+            """
 
         do {
             try script.write(to: scriptURL, atomically: true, encoding: .utf8)
@@ -410,11 +426,13 @@ public struct UpdateService: Sendable {
         if FileManager.default.fileExists(atPath: direct.path) {
             return direct
         }
-        guard let items = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ) else {
+        guard
+            let items = try? FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            )
+        else {
             return nil
         }
         return items.first { $0.pathExtension == "app" }
@@ -438,7 +456,8 @@ public struct UpdateService: Sendable {
 
         if process.terminationStatus != 0 {
             let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-            let errText = String(data: errData, encoding: .utf8)?
+            let errText =
+                String(data: errData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? "código \(process.terminationStatus)"
             throw UpdateError.extractionFailed(errText)
         }
@@ -474,5 +493,68 @@ private struct GitHubAssetPayload: Decodable {
     enum CodingKeys: String, CodingKey {
         case name
         case browserDownloadURL = "browser_download_url"
+    }
+}
+
+private final class DownloadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let onProgress: @Sendable (Double) -> Void
+    private let lock = NSLock()
+    private var observation: NSKeyValueObservation?
+    private var lastReportedProgress: Double = -1
+
+    init(onProgress: @escaping @Sendable (Double) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    deinit {
+        invalidateObservation()
+    }
+
+    func invalidateObservation() {
+        lock.lock()
+        let current = observation
+        observation = nil
+        lock.unlock()
+        current?.invalidate()
+    }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        let obs = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self, weak task] progress, _ in
+            guard let self, let task else { return }
+
+            let fraction: Double
+            let expected = task.countOfBytesExpectedToReceive
+            if expected > 0 {
+                fraction = min(1.0, max(0.0, Double(task.countOfBytesReceived) / Double(expected)))
+            } else if progress.totalUnitCount > 0 {
+                fraction = min(1.0, max(0.0, progress.fractionCompleted))
+            } else {
+                return
+            }
+
+            let shouldReport: Bool
+            self.lock.lock()
+            if fraction - self.lastReportedProgress >= 0.02 || (fraction >= 1.0 && self.lastReportedProgress < 1.0) {
+                self.lastReportedProgress = fraction
+                shouldReport = true
+            } else {
+                shouldReport = false
+            }
+            self.lock.unlock()
+
+            if shouldReport {
+                self.onProgress(fraction)
+            }
+        }
+
+        lock.lock()
+        let previous = observation
+        observation = obs
+        lock.unlock()
+        previous?.invalidate()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        invalidateObservation()
     }
 }

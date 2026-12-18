@@ -83,8 +83,8 @@ private struct DiskIOCardView: View {
 
             SparklineView(
                 series: [
-                    SparklineSeries(values: appState.diskReadHistory.elements, color: .blue),
-                    SparklineSeries(values: appState.diskWriteHistory.elements, color: .orange, fillOpacity: 0.14)
+                    SparklineSeries(values: appState.diskReadHistory, color: .blue),
+                    SparklineSeries(values: appState.diskWriteHistory, color: .orange, fillOpacity: 0.14)
                 ],
                 minCeiling: 1024 * 1024,
                 showGrid: true

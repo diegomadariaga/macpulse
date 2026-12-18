@@ -1,11 +1,12 @@
 import SwiftUI
+import MacPulseCore
 
 struct SparklineSeries {
-    let values: [Double]
+    let values: RingBuffer<Double>
     let color: Color
     let fillOpacity: Double
 
-    init(values: [Double], color: Color, fillOpacity: Double = 0.16) {
+    init(values: RingBuffer<Double>, color: Color, fillOpacity: Double = 0.16) {
         self.values = values
         self.color = color
         self.fillOpacity = fillOpacity

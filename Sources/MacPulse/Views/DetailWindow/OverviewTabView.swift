@@ -53,8 +53,8 @@ struct OverviewTabView: View {
 
                     SparklineView(
                         series: [
-                            SparklineSeries(values: appState.networkDownloadHistory.elements, color: .blue),
-                            SparklineSeries(values: appState.networkUploadHistory.elements, color: .green, fillOpacity: 0.12)
+                            SparklineSeries(values: appState.networkDownloadHistory, color: .blue),
+                            SparklineSeries(values: appState.networkUploadHistory, color: .green, fillOpacity: 0.12)
                         ],
                         minCeiling: 64 * 1024,
                         showGrid: true
@@ -67,10 +67,12 @@ struct OverviewTabView: View {
                             .truncationMode(.middle)
                             .minimumScaleFactor(0.85)
                         Spacer(minLength: 4)
-                        Text("Sesión ↓\(Formatting.bytes(appState.network.sessionDownloadBytes)) · ↑\(Formatting.bytes(appState.network.sessionUploadBytes))")
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .layoutPriority(1)
+                        Text(
+                            "Sesión ↓\(Formatting.bytes(appState.network.sessionDownloadBytes)) · ↑\(Formatting.bytes(appState.network.sessionUploadBytes))"
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .layoutPriority(1)
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -109,8 +111,8 @@ struct OverviewTabView: View {
 
                     SparklineView(
                         series: [
-                            SparklineSeries(values: appState.cpuHistory.elements, color: .indigo),
-                            SparklineSeries(values: appState.gpuHistory.elements, color: .purple, fillOpacity: 0.12)
+                            SparklineSeries(values: appState.cpuHistory, color: .indigo),
+                            SparklineSeries(values: appState.gpuHistory, color: .purple, fillOpacity: 0.12)
                         ],
                         maxValue: 100,
                         showGrid: true
@@ -118,15 +120,19 @@ struct OverviewTabView: View {
                     .frame(height: 82)
 
                     HStack(spacing: 8) {
-                        Text("Usuario \(Formatting.percent(appState.cpu.userUsage)) · Sistema \(Formatting.percent(appState.cpu.systemUsage))")
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                        Text(
+                            "Usuario \(Formatting.percent(appState.cpu.userUsage)) · Sistema \(Formatting.percent(appState.cpu.systemUsage))"
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         Spacer(minLength: 4)
-                        Text(appState.gpu.inUseMemoryBytes > 0
-                            ? "VRAM \(Formatting.memoryBytes(appState.gpu.inUseMemoryBytes))"
-                            : "VRAM —")
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                        Text(
+                            appState.gpu.inUseMemoryBytes > 0
+                                ? "VRAM \(Formatting.memoryBytes(appState.gpu.inUseMemoryBytes))"
+                                : "VRAM —"
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -155,7 +161,7 @@ struct OverviewTabView: View {
                         .frame(height: 10)
 
                     SparklineView(
-                        series: [SparklineSeries(values: appState.memoryHistory.elements, color: .teal)],
+                        series: [SparklineSeries(values: appState.memoryHistory, color: .teal)],
                         maxValue: 100,
                         showGrid: true
                     )
@@ -207,8 +213,8 @@ struct OverviewTabView: View {
 
                     SparklineView(
                         series: [
-                            SparklineSeries(values: appState.diskReadHistory.elements, color: .blue),
-                            SparklineSeries(values: appState.diskWriteHistory.elements, color: .orange, fillOpacity: 0.14)
+                            SparklineSeries(values: appState.diskReadHistory, color: .blue),
+                            SparklineSeries(values: appState.diskWriteHistory, color: .orange, fillOpacity: 0.14)
                         ],
                         minCeiling: 1024 * 1024,
                         showGrid: true
