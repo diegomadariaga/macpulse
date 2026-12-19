@@ -220,6 +220,19 @@ struct MacPulseTestRunner {
         assertTrue(parsedRelease.assetKind == .zip && parsedRelease.version == SemVer("1.3.0"), "Release JSON prefers zip")
         let sha = String(repeating: "a", count: 64)
         assertTrue(UpdateService.parseSHA256Text("\(sha)  MacPulse.zip\n") == sha, "SHA-256 parse")
+        let sampleReleaseNotes = """
+        ## [1.4.1](https://github.com/diegomadariaga/macpulse/compare/v1.4.0...v1.4.1) (2026-12-18)
+
+        ### Bug Fixes
+
+        * **tests:** isolate withPreservedUserDefaults on MainActor ([3eb7677](https://github.com/diegomadariaga/macpulse/commit/3eb7677))
+        """
+        let parsedNotes = ReleaseNotesParser.parse(sampleReleaseNotes, releaseTag: "v1.4.1")
+        assertTrue(parsedNotes == [
+            .heading(level: 3, text: "Bug Fixes"),
+            .bulletItem(text: "**tests:** isolate withPreservedUserDefaults on MainActor ([3eb7677](https://github.com/diegomadariaga/macpulse/commit/3eb7677))", indentLevel: 0)
+        ], "ReleaseNotesParser skips redundant version heading and parses markdown blocks")
+        assertTrue(ReleaseNotesParser.parse("  \n ", releaseTag: "v1.4.1").isEmpty, "ReleaseNotesParser handles empty notes")
         if case .success = UpdateService.validateInstallTarget(bundleURL: URL(fileURLWithPath: "/tmp/MacPulse")) {
             assertTrue(false, "Non-.app should be rejected")
         }
