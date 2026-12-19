@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.5.0](https://github.com/diegomadariaga/macpulse/compare/v1.4.1...v1.5.0) (2026-12-19)
+
+
+### Features
+
+* replace update alert with native release notes window ([a158119](https://github.com/diegomadariaga/macpulse/commit/a1581199bd11b583bc9ce1ed055766c41789b465))
+* replace update alert with native release notes window ([f74148a](https://github.com/diegomadariaga/macpulse/commit/f74148acf72b13ce6dcde25cf9438db0484ee703))
+
 ## [1.4.1](https://github.com/diegomadariaga/macpulse/compare/v1.4.0...v1.4.1) (2026-12-18)
 
 
