@@ -19,6 +19,7 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var detailWindow: NSWindow?
+    private var updateWindow: NSWindow?
     private lazy var fallbackStatusImage: NSImage? = {
         let image = NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: "MacPulse")
         image?.isTemplate = true
@@ -197,44 +198,61 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     }
 
     func windowWillClose(_ notification: Notification) {
-        if let closedWindow = notification.object as? NSWindow, closedWindow == detailWindow {
-            appState.isDetailWindowVisible = false
-            appState.needsProcessSampling = false
-            closedWindow.contentViewController = nil
-            detailWindow = nil
+        if let closedWindow = notification.object as? NSWindow {
+            if closedWindow == detailWindow {
+                appState.isDetailWindowVisible = false
+                appState.needsProcessSampling = false
+                closedWindow.contentViewController = nil
+                detailWindow = nil
+            } else if closedWindow == updateWindow {
+                closedWindow.contentViewController = nil
+                updateWindow = nil
+            }
         }
     }
 
     private func presentUpdatePrompt(for release: UpdateRelease) {
+        updateWindow?.close()
+
+        let hasNotes = !ReleaseNotesParser.parse(release.notes, releaseTag: release.tagName).isEmpty
+        let initialSize = hasNotes ? NSSize(width: 560, height: 460) : NSSize(width: 480, height: 220)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "Actualización de MacPulse"
+        window.minSize = NSSize(width: 460, height: hasNotes ? 360 : 200)
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+
+        let closePrompt: () -> Void = { [weak window] in
+            window?.close()
+        }
+
+        let promptView = UpdatePromptView(
+            release: release,
+            currentVersion: appState.updater.currentVersionString,
+            onInstall: { [weak self] in
+                closePrompt()
+                self?.appState.updater.installUpdate(release)
+            },
+            onLater: {
+                closePrompt()
+            },
+            onSkip: { [weak self] in
+                closePrompt()
+                self?.appState.updater.skipVersion(release)
+            }
+        )
+
+        window.contentViewController = NSHostingController(rootView: promptView)
+        window.center()
+
+        updateWindow = window
+        window.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
-
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = "Nueva versión de MacPulse disponible (\(release.tagName))"
-
-        var info = "Tienes instalada la versión v\(appState.updater.currentVersionString) y ya está disponible \(release.tagName).\n\n¿Quieres descargarla e instalarla ahora? MacPulse se reiniciará automáticamente al finalizar."
-        let trimmedNotes = release.notes
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedNotes.isEmpty {
-            let preview = String(trimmedNotes.prefix(320))
-            let suffix = trimmedNotes.count > 320 ? "…" : ""
-            info += "\n\nNovedades:\n\(preview)\(suffix)"
-        }
-        alert.informativeText = info
-
-        alert.addButton(withTitle: "Actualizar ahora")
-        alert.addButton(withTitle: "Más tarde")
-        alert.addButton(withTitle: "Omitir esta versión")
-
-        let response = alert.runModal()
-        switch response {
-        case .alertFirstButtonReturn:
-            appState.updater.installUpdate(release)
-        case .alertThirdButtonReturn:
-            appState.updater.skipVersion(release)
-        default:
-            break
-        }
     }
 }

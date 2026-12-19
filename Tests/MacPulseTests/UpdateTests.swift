@@ -254,6 +254,84 @@ final class UpdateTests: XCTestCase {
             .map(String.init)
         XCTAssertEqual(logLines, ["-n \(targetAppURL.path)", "-n \(targetAppURL.path)"])
     }
+
+    func testReleaseNotesParserFormatsReleasePleaseMarkdown() {
+        let raw = """
+            ## [1.4.1](https://github.com/diegomadariaga/macpulse/compare/v1.4.0...v1.4.1) (2026-12-18)
+
+
+            ### Bug Fixes
+
+            * **tests:** isolate withPreservedUserDefaults on MainActor for Swift 6 ([3eb7677](https://github.com/diegomadariaga/macpulse/commit/3eb767707a3f7f3109cfe68a898e655177d9eea6))
+            * **updates:** relaunch with open -n and retry after install ([19be934](https://github.com/diegomadariaga/macpulse/commit/19be934fe118696697138549a60f39f19cbb3471))
+
+
+            ### Performance Improvements
+
+            * cache IOKit handles, reuse buffers, and optimize downloads ([729c778](https://github.com/diegomadariaga/macpulse/commit/729c778bdaf841024592e89e3a58a643fb43f2c4))
+            """
+
+        let blocks = ReleaseNotesParser.parse(raw, releaseTag: "v1.4.1")
+        XCTAssertEqual(
+            blocks,
+            [
+                .heading(level: 3, text: "Bug Fixes"),
+                .bulletItem(
+                    text:
+                        "**tests:** isolate withPreservedUserDefaults on MainActor for Swift 6 ([3eb7677](https://github.com/diegomadariaga/macpulse/commit/3eb767707a3f7f3109cfe68a898e655177d9eea6))",
+                    indentLevel: 0
+                ),
+                .bulletItem(
+                    text:
+                        "**updates:** relaunch with open -n and retry after install ([19be934](https://github.com/diegomadariaga/macpulse/commit/19be934fe118696697138549a60f39f19cbb3471))",
+                    indentLevel: 0
+                ),
+                .heading(level: 3, text: "Performance Improvements"),
+                .bulletItem(
+                    text:
+                        "cache IOKit handles, reuse buffers, and optimize downloads ([729c778](https://github.com/diegomadariaga/macpulse/commit/729c778bdaf841024592e89e3a58a643fb43f2c4))",
+                    indentLevel: 0
+                )
+            ])
+    }
+
+    func testReleaseNotesParserHandlesParagraphsNestedListsAndCompareLinks() {
+        let raw = """
+            <!-- generated -->
+            # v1.5.0
+
+            Primera línea del resumen
+            segunda línea del resumen.
+
+            ---
+
+            - Cambio principal
+              - Subcambio indentado
+            1. Primer paso
+            2. Segundo paso
+
+            **Full Changelog**: https://github.com/diegomadariaga/macpulse/compare/v1.4.1...v1.5.0
+            """
+
+        let blocks = ReleaseNotesParser.parse(raw, releaseTag: "v1.5.0")
+        XCTAssertEqual(
+            blocks,
+            [
+                .paragraph(text: "Primera línea del resumen segunda línea del resumen."),
+                .bulletItem(text: "Cambio principal", indentLevel: 0),
+                .bulletItem(text: "Subcambio indentado", indentLevel: 1),
+                .orderedItem(number: 1, text: "Primer paso", indentLevel: 0),
+                .orderedItem(number: 2, text: "Segundo paso", indentLevel: 0),
+                .paragraph(
+                    text: "**Full Changelog**: [v1.4.1...v1.5.0](https://github.com/diegomadariaga/macpulse/compare/v1.4.1...v1.5.0)"
+                )
+            ])
+    }
+
+    func testReleaseNotesParserEmptyInput() {
+        XCTAssertTrue(ReleaseNotesParser.parse("   \n\n  ", releaseTag: "v1.4.1").isEmpty)
+        XCTAssertTrue(ReleaseNotesParser.parse("## [1.4.1](https://example.com) (2026-12-18)", releaseTag: "v1.4.1").isEmpty)
+    }
 }
 
 private final class ProgressRecorder: @unchecked Sendable {
