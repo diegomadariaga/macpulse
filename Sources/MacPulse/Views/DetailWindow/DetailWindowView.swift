@@ -5,9 +5,15 @@ struct DetailWindowView: View {
     @Bindable var appState: AppState
     @Bindable var windowState: DetailWindowState
 
+    private var availableTabs: [DetailTab] {
+        DetailTab.allCases.filter { tab in
+            tab != .tv || appState.tvRemote.isEnabled
+        }
+    }
+
     var body: some View {
         NavigationSplitView {
-            List(DetailTab.allCases, selection: $windowState.selectedTab) { tab in
+            List(availableTabs, selection: $windowState.selectedTab) { tab in
                 Label(tab.rawValue, systemImage: tab.systemImage)
                     .tag(tab)
             }
@@ -46,6 +52,12 @@ struct DetailWindowView: View {
                             uiState: windowState.storageUIState,
                             scannerUIState: windowState.scannerUIState
                         )
+                    case .tv:
+                        if appState.tvRemote.isEnabled {
+                            TVTabView(tvRemote: appState.tvRemote)
+                        } else {
+                            OverviewTabView(appState: appState, onSelectTab: { windowState.selectedTab = $0 })
+                        }
                     }
                 }
                 .padding(20)
@@ -59,6 +71,11 @@ struct DetailWindowView: View {
         }
         .onChange(of: windowState.selectedTab) { _, newTab in
             syncProcessSampling(for: newTab)
+        }
+        .onChange(of: appState.tvRemote.isEnabled) { _, isEnabled in
+            if !isEnabled && windowState.selectedTab == .tv {
+                windowState.selectedTab = .overview
+            }
         }
         .onDisappear {
             appState.needsProcessSampling = false

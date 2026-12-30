@@ -20,6 +20,9 @@ struct OverviewTabView: View {
                 OverviewComputeCard(appState: appState, onTap: { onSelectTab(.compute) })
                 OverviewMemoryCard(appState: appState, onTap: { onSelectTab(.memory) })
                 OverviewStorageCard(appState: appState, onTap: { onSelectTab(.storage) })
+                if appState.tvRemote.isEnabled {
+                    OverviewTVCard(tvRemote: appState.tvRemote, onTap: { onSelectTab(.tv) })
+                }
             }
         }
     }

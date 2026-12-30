@@ -7,6 +7,7 @@ struct MetricCard<Content: View>: View {
     let accent: Color
     let trailingText: String?
     let onTap: (() -> Void)?
+    let headerOnlyTap: Bool
     @ViewBuilder let content: Content
 
     init(
@@ -14,6 +15,7 @@ struct MetricCard<Content: View>: View {
         systemImage: String,
         accent: Color = .accentColor,
         trailingText: String? = nil,
+        headerOnlyTap: Bool = false,
         onTap: (() -> Void)? = nil,
         @ViewBuilder content: () -> Content
     ) {
@@ -21,36 +23,49 @@ struct MetricCard<Content: View>: View {
         self.systemImage = systemImage
         self.accent = accent
         self.trailingText = trailingText
+        self.headerOnlyTap = headerOnlyTap
         self.onTap = onTap
         self.content = content()
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(accent)
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.primary)
+    private var headerRow: some View {
+        HStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(accent)
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .layoutPriority(1)
+            Spacer(minLength: 6)
+            if let trailingText {
+                Text(trailingText)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
                     .lineLimit(1)
-                    .layoutPriority(1)
-                Spacer(minLength: 6)
-                if let trailingText {
-                    Text(trailingText)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .minimumScaleFactor(0.85)
-                }
-                if onTap != nil {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                }
+                    .truncationMode(.tail)
+                    .minimumScaleFactor(0.85)
+            }
+            if onTap != nil {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    var body: some View {
+        let card = VStack(alignment: .leading, spacing: 8) {
+            if headerOnlyTap && onTap != nil {
+                headerRow
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        onTap?()
+                    }
+            } else {
+                headerRow
             }
 
             content
@@ -62,8 +77,11 @@ struct MetricCard<Content: View>: View {
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onTapGesture {
-            onTap?()
+
+        if !headerOnlyTap, let onTap {
+            card.onTapGesture(perform: onTap)
+        } else {
+            card
         }
     }
 }

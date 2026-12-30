@@ -7,6 +7,7 @@ enum DetailTab: String, CaseIterable, Identifiable {
     case compute = "CPU y GPU"
     case memory = "Memoria"
     case storage = "Almacenamiento"
+    case tv = "TV"
 
     var id: String { rawValue }
 
@@ -17,6 +18,7 @@ enum DetailTab: String, CaseIterable, Identifiable {
         case .compute: return "cpu"
         case .memory: return "memorychip"
         case .storage: return "internaldrive"
+        case .tv: return "tv"
         }
     }
 }
@@ -93,6 +95,9 @@ struct PopoverView: View {
                 PopoverComputeCard(appState: appState, onTap: { onOpenDetail(.compute) })
                 PopoverMemoryCard(appState: appState, onTap: { onOpenDetail(.memory) })
                 PopoverStorageCard(appState: appState, onTap: { onOpenDetail(.storage) })
+                if appState.tvRemote.isEnabled {
+                    PopoverTVCard(tvRemote: appState.tvRemote, onOpenTVDetail: { onOpenDetail(.tv) })
+                }
             }
 
             // Pie
