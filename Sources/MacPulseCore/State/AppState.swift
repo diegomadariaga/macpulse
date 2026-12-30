@@ -416,6 +416,7 @@ public final class AppState {
         didSet {
             guard isPopoverVisible != oldValue else { return }
             syncSamplingPlan()
+            tvRemote.setExpandedUIActive(isExpandedUIActive)
             if isPopoverVisible {
                 flushPendingObservationsIfNeeded()
                 launchAtLogin.refresh()
@@ -428,6 +429,7 @@ public final class AppState {
         didSet {
             guard isDetailWindowVisible != oldValue else { return }
             syncSamplingPlan()
+            tvRemote.setExpandedUIActive(isExpandedUIActive)
             if isDetailWindowVisible {
                 flushPendingObservationsIfNeeded()
                 triggerImmediateSample(forceVolumeRefresh: true)
@@ -467,9 +469,10 @@ public final class AppState {
     public var scanResult: DiskScanResult?
     public var scanError: String?
 
-    // MARK: - Inicio automático y actualizaciones
+    // MARK: - Inicio automático, actualizaciones y control remoto TV
     public let launchAtLogin = LaunchAtLoginController()
     public let updater = UpdateController()
+    public let tvRemote = TVRemoteController()
 
     // MARK: - Callback para actualizar el NSStatusItem sin polling extra
     @ObservationIgnored public var onMenuBarNeedsUpdate: (() -> Void)?
@@ -695,6 +698,7 @@ public final class AppState {
         guard isNowSuspended != wasSuspended else { return }
 
         syncSamplingPlan()
+        tvRemote.setSystemSuspended(isNowSuspended)
         if !isNowSuspended, coordinator.isRunningState, isExpandedUIActive || menuBarConfig.hasAnyEnabled {
             triggerImmediateSample(forceVolumeRefresh: true)
         }
@@ -787,6 +791,7 @@ public final class AppState {
     }
 
     public func stop() {
+        tvRemote.stop()
         coordinator.stop()
         scanTask?.cancel()
         scanTask = nil

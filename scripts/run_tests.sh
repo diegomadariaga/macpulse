@@ -20,7 +20,7 @@ CORE_FILES=()
 while IFS= read -r f; do CORE_FILES+=("$f"); done < <(find Sources/MacPulseCore -name '*.swift' | sort)
 
 swiftc -Onone -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
-    -framework AppKit -framework SwiftUI -framework IOKit -framework Network \
+    -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework Security \
     -emit-module -emit-object -parse-as-library \
     -module-name MacPulseCore \
     -emit-module-path "$TEST_DIR/MacPulseCore.swiftmodule" \
@@ -30,6 +30,8 @@ swiftc -Onone -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
 cat > "$TEST_DIR/TestMain.swift" <<'EOF'
 import Foundation
 import CryptoKit
+import Network
+import Security
 import Observation
 import MacPulseCore
 
@@ -48,6 +50,88 @@ final class ProgressRecorder: @unchecked Sendable {
         defer { lock.unlock() }
         return values
     }
+}
+
+final class MTLSHandshakeFlags: @unchecked Sendable {
+    private let lock = NSLock()
+    private var serverOK = false
+    private var clientOK = false
+    private var clientConn: NWConnection?
+
+    func setClient(_ conn: NWConnection) {
+        lock.withLock { clientConn = conn }
+    }
+
+    func cancelClient() {
+        let conn = lock.withLock { () -> NWConnection? in
+            let current = clientConn
+            clientConn = nil
+            return current
+        }
+        conn?.cancel()
+    }
+
+    func markServer() {
+        lock.withLock { serverOK = true }
+    }
+
+    func markClient() {
+        lock.withLock { clientOK = true }
+    }
+
+    var bothReady: Bool {
+        lock.withLock { serverOK && clientOK }
+    }
+}
+
+func verifyMTLSHandshake(identity: TVClientIdentityStore.LoadedIdentity) throws -> Bool {
+    let tvQueue = DispatchQueue(label: "com.macpulse.runner.mtls")
+    let serverTLS = NWProtocolTLS.Options()
+    sec_protocol_options_set_local_identity(serverTLS.securityProtocolOptions, identity.secIdentity)
+    sec_protocol_options_set_peer_authentication_required(serverTLS.securityProtocolOptions, true)
+    sec_protocol_options_set_verify_block(serverTLS.securityProtocolOptions, { _, _, cb in cb(true) }, tvQueue)
+
+    let mtlsListener = try NWListener(using: NWParameters(tls: serverTLS, tcp: NWProtocolTCP.Options()), on: .any)
+    let mtlsFlags = MTLSHandshakeFlags()
+    let sem = DispatchSemaphore(value: 0)
+    let didSignal = MTLSHandshakeFlags()
+
+    mtlsListener.newConnectionHandler = { conn in
+        conn.stateUpdateHandler = { state in
+            if case .ready = state {
+                mtlsFlags.markServer()
+                if mtlsFlags.bothReady {
+                    didSignal.markServer()
+                    sem.signal()
+                }
+            }
+        }
+        conn.start(queue: tvQueue)
+    }
+    mtlsListener.stateUpdateHandler = { state in
+        if case .ready = state, let port = mtlsListener.port {
+            let clientTLS = NWProtocolTLS.Options()
+            sec_protocol_options_set_local_identity(clientTLS.securityProtocolOptions, identity.secIdentity)
+            sec_protocol_options_set_verify_block(clientTLS.securityProtocolOptions, { _, _, cb in cb(true) }, tvQueue)
+            let client = NWConnection(host: "127.0.0.1", port: port, using: NWParameters(tls: clientTLS, tcp: NWProtocolTCP.Options()))
+            mtlsFlags.setClient(client)
+            client.stateUpdateHandler = { cState in
+                if case .ready = cState {
+                    mtlsFlags.markClient()
+                    if mtlsFlags.bothReady {
+                        didSignal.markClient()
+                        sem.signal()
+                    }
+                }
+            }
+            client.start(queue: tvQueue)
+        }
+    }
+    mtlsListener.start(queue: tvQueue)
+    _ = sem.wait(timeout: .now() + 5.0)
+    mtlsFlags.cancelClient()
+    mtlsListener.cancel()
+    return mtlsFlags.bothReady
 }
 
 final class ChunkedDownloadStubProtocol: URLProtocol, @unchecked Sendable {
@@ -688,6 +772,84 @@ struct MacPulseTestRunner {
             print("✓ Sampling Coordination Tests (OPT-10) OK")
         }
 
+        // 15. TVRemote (Protobuf/framing, identidad TLS + handshake mTLS real, Polo, WoL, opt-in y grace period)
+        do {
+            let msg1 = TVRemoteMessageCodec.encodeKeyInject(keyCode: .dpadUp, direction: .short)
+            let msg2 = TVRemoteMessageCodec.encodeAppLinkLaunch("https://www.youtube.com")
+            var framer = TVMessageFramer()
+            var frames: [Data] = []
+            let stream = msg1 + msg2
+            for byte in stream {
+                frames.append(contentsOf: try framer.append(Data([byte])))
+            }
+            assertTrue(frames.count == 2, "TVMessageFramer fragmented stream count")
+
+            let editRaw = try framer.append(
+                TVRemoteMessageCodec.encodeImeBatchEdit(imeCounter: 4, fieldCounter: 7, text: "", start: 0, end: 5)
+            )
+            assertTrue(editRaw.count == 1, "TVRemoteMessageCodec encodeImeBatchEdit frame count")
+
+            let tvTempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("macpulse-tv-runner-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tvTempDir) }
+
+            let tvStore = TVClientIdentityStore(directoryURL: tvTempDir)
+            let tvIdentity = try tvStore.loadOrCreateIdentity()
+            assertTrue(SecCertificateCreateWithData(nil, tvIdentity.certificateDER as CFData) != nil, "X.509 DER valid")
+
+            assertTrue(try verifyMTLSHandshake(identity: tvIdentity), "TVClientIdentityStore real mTLS handshake ready")
+
+            // Corrupted key must not overwrite valid cert
+            let corruptDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("macpulse-tv-corrupt-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: corruptDir) }
+            try FileManager.default.createDirectory(at: corruptDir, withIntermediateDirectories: true)
+            let cURL = corruptDir.appendingPathComponent("client-cert.der")
+            let kURL = corruptDir.appendingPathComponent("client-key.der")
+            try tvIdentity.certificateDER.write(to: cURL)
+            try Data([0xDE, 0xAD, 0xBE, 0xEF]).write(to: kURL)
+            var corruptThrew = false
+            do {
+                _ = try TVClientIdentityStore(directoryURL: corruptDir).loadOrCreateIdentity()
+            } catch {
+                corruptThrew = true
+            }
+            assertTrue(corruptThrew, "Corrupted existing identity throws instead of overwriting")
+            assertTrue((try Data(contentsOf: cURL)) == tvIdentity.certificateDER, "Valid cert preserved on load error")
+
+            // Polo secret SHA-256
+            let cMod = Data([0xAA, 0xBB]), cExp = Data([0x01, 0x00, 0x01])
+            let sMod = Data([0xCC, 0xDD]), sExp = Data([0x01, 0x00, 0x01])
+            let suffix = Data([0x12, 0x34])
+            var h = SHA256()
+            h.update(data: cMod); h.update(data: cExp); h.update(data: sMod); h.update(data: sExp); h.update(data: suffix)
+            let expDigest = Data(h.finalize())
+            let pin = String(format: "%02X%02X%02X", expDigest[0], suffix[0], suffix[1])
+            let gotDigest = try TVClientIdentityStore.computePairingSecret(
+                clientModulus: cMod, clientExponent: cExp, serverModulus: sMod, serverExponent: sExp, pairingCodeHex: pin
+            )
+            assertTrue(gotDigest == expDigest, "Polo pairing secret matches SHA-256 vector")
+
+            // Wake-on-LAN
+            let wolPacket = try WakeOnLANSender.magicPacket(macAddress: "10:20:30:40:50:60")
+            assertTrue(wolPacket.count == 102 && wolPacket.prefix(6) == Data(repeating: 0xFF, count: 6), "WoL magic packet 102 bytes")
+            assertTrue(WakeOnLANSender.normalizeMACAddress("invalid") == nil, "WoL rejects invalid MAC")
+
+            // Opt-in + grace period
+            let tvSuite = "com.macpulse.runner.tv.\(UUID().uuidString)"
+            let tvDefaults = UserDefaults(suiteName: tvSuite)!
+            tvDefaults.removePersistentDomain(forName: tvSuite)
+            defer { tvDefaults.removePersistentDomain(forName: tvSuite) }
+            let optInOK = await MainActor.run { () -> Bool in
+                let ctrl = TVRemoteController(defaults: tvDefaults, gracePeriodSeconds: 0.1)
+                defer { ctrl.stop() }
+                ctrl.setExpandedUIActive(true)
+                return !ctrl.isEnabled && !ctrl.isSessionOpen
+            }
+            assertTrue(optInOK, "TVRemote opt-in defaults off with zero connections")
+            print("✓ TVRemoteTests (Protobuf, mTLS real, Polo, WoL, opt-in) OK")
+        }
+
         print("\n✅ Todas las pruebas pasaron correctamente.")
     }
 }
@@ -695,7 +857,7 @@ EOF
 
 swiftc -Onone -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
     -I "$TEST_DIR" \
-    -framework AppKit -framework SwiftUI -framework IOKit -framework Network \
+    -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework Security \
     -parse-as-library \
     "$TEST_DIR/MacPulseCore.o" \
     "$TEST_DIR/TestMain.swift" \

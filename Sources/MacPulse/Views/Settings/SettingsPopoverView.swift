@@ -59,6 +59,11 @@ struct SettingsPopoverView: View {
             Divider()
                 .padding(.vertical, 2)
 
+            TVRemoteSettingsSection(tvRemote: appState.tvRemote)
+
+            Divider()
+                .padding(.vertical, 2)
+
             UpdatesSettingsSection(updater: appState.updater)
         }
         .padding(11)
@@ -112,6 +117,32 @@ private struct LaunchAtLoginSettingsSection: View {
         }
         .onAppear {
             launchAtLogin.refresh()
+        }
+    }
+}
+
+private struct TVRemoteSettingsSection: View {
+    @Bindable var tvRemote: TVRemoteController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Televisor (Android TV / Google TV)")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Toggle("Habilitar control remoto de TV", isOn: $tvRemote.isEnabled)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.callout)
+
+            Text(
+                tvRemote.isEnabled
+                    ? "Muestra la tarjeta de mando en el popover y la pestaña TV en Detalle. Se conecta solo al abrir la interfaz."
+                    : "Desactivado por defecto: cero tráfico de red y sin consumo en reposo."
+            )
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
