@@ -48,9 +48,10 @@ public struct SemVer: Sendable, Equatable, Hashable, Comparable, CustomStringCon
 
         let numbers = corePart.split(separator: ".", omittingEmptySubsequences: false)
         guard numbers.count == 3,
-              let maj = Int(numbers[0]), maj >= 0,
-              let min = Int(numbers[1]), min >= 0,
-              let pat = Int(numbers[2]), pat >= 0 else {
+            let maj = Int(numbers[0]), maj >= 0,
+            let min = Int(numbers[1]), min >= 0,
+            let pat = Int(numbers[2]), pat >= 0
+        else {
             return nil
         }
 

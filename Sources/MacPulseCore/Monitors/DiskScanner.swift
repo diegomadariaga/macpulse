@@ -184,14 +184,15 @@ public final class DiskScanner: Sendable {
                     nodes.append(node)
                 case let .file(name, size):
                     let childPath = DiskScanner.joinPath(parentPath, name)
-                    nodes.append(DiskNode(
-                        url: URL(fileURLWithPath: childPath, isDirectory: false),
-                        name: name,
-                        isDirectory: false,
-                        sizeBytes: size,
-                        children: [],
-                        itemCount: 1
-                    ))
+                    nodes.append(
+                        DiskNode(
+                            url: URL(fileURLWithPath: childPath, isDirectory: false),
+                            name: name,
+                            isDirectory: false,
+                            sizeBytes: size,
+                            children: [],
+                            itemCount: 1
+                        ))
                 }
             }
             return nodes
@@ -279,34 +280,37 @@ public final class DiskScanner: Sendable {
         let bufferPool = BufferPool(bufferSize: Self.bulkBufferSize)
 
         return try await Task.detached(priority: .utility) {
-            let rootNode = try await Self.scanDirectory(
-                path: rootPath,
-                name: rootName,
-                depth: 0,
-                rootDev: rootDev,
-                holdsWorkerSlot: false,
-                budget: budget,
-                bufferPool: bufferPool,
-                shared: shared,
-                onProgress: onProgress
-            ) ?? DiskNode(
-                url: resolvedRoot,
-                name: rootName,
-                isDirectory: true,
-                sizeBytes: 0,
-                children: [],
-                itemCount: 0
-            )
+            let rootNode =
+                try await Self.scanDirectory(
+                    path: rootPath,
+                    name: rootName,
+                    depth: 0,
+                    rootDev: rootDev,
+                    holdsWorkerSlot: false,
+                    budget: budget,
+                    bufferPool: bufferPool,
+                    shared: shared,
+                    onProgress: onProgress
+                )
+                ?? DiskNode(
+                    url: resolvedRoot,
+                    name: rootName,
+                    isDirectory: true,
+                    sizeBytes: 0,
+                    children: [],
+                    itemCount: 0
+                )
 
             let duration = CFAbsoluteTimeGetCurrent() - start
             let totals = shared.totals()
 
-            onProgress(DiskScanProgress(
-                currentPath: rootPath,
-                scannedItems: totals.items,
-                scannedBytes: rootNode.sizeBytes,
-                skippedProtectedCount: totals.skipped
-            ))
+            onProgress(
+                DiskScanProgress(
+                    currentPath: rootPath,
+                    scannedItems: totals.items,
+                    scannedBytes: rootNode.sizeBytes,
+                    skippedProtectedCount: totals.skipped
+                ))
 
             return DiskScanResult(
                 root: rootNode,
@@ -485,14 +489,16 @@ public final class DiskScanner: Sendable {
                             dirSize &+= totals.bytes
                             dirCount += totals.items + 1
                             if keepChildren, topK?.wouldAccept(sizeBytes: totals.bytes) == true {
-                                topK?.insert(.directory(DiskNode(
-                                    url: URL(fileURLWithPath: sub.path, isDirectory: true),
-                                    name: sub.name,
-                                    isDirectory: true,
-                                    sizeBytes: totals.bytes,
-                                    children: [],
-                                    itemCount: totals.items
-                                )))
+                                topK?.insert(
+                                    .directory(
+                                        DiskNode(
+                                            url: URL(fileURLWithPath: sub.path, isDirectory: true),
+                                            name: sub.name,
+                                            isDirectory: true,
+                                            sizeBytes: totals.bytes,
+                                            children: [],
+                                            itemCount: totals.items
+                                        )))
                             }
                         }
                     }
@@ -621,7 +627,8 @@ public final class DiskScanner: Sendable {
 
         var attrList = attrlist()
         attrList.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
-        attrList.commonattr = UInt32(ATTR_CMN_RETURNED_ATTRS)
+        attrList.commonattr =
+            UInt32(ATTR_CMN_RETURNED_ATTRS)
             | UInt32(ATTR_CMN_NAME)
             | UInt32(ATTR_CMN_ERROR)
             | UInt32(ATTR_CMN_DEVID)
@@ -780,8 +787,9 @@ public final class DiskScanner: Sendable {
 
                     // Solo decodificar nombre si el archivo entra al top-K de un nivel retenido
                     if keepChildren,
-                       result.topK?.wouldAccept(sizeBytes: fileSize) == true,
-                       let cStr = nameCStr {
+                        result.topK?.wouldAccept(sizeBytes: fileSize) == true,
+                        let cStr = nameCStr
+                    {
                         let name = String(cString: cStr)
                         result.topK?.insert(.file(name: name, sizeBytes: fileSize))
                     }

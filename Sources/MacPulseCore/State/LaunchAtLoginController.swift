@@ -39,9 +39,10 @@ public struct LaunchAgentLoginService: LaunchAtLoginService {
     ) {
         self.bundleURL = bundle.bundleURL
         self.bundleIdentifier = bundle.bundleIdentifier ?? "com.diegomadariaga.macpulse"
-        self.launchAgentsDirectory = launchAgentsDirectory
+        self.launchAgentsDirectory =
+            launchAgentsDirectory
             ?? FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
     }
 
     public init(

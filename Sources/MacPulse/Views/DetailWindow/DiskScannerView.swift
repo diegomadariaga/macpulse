@@ -163,8 +163,11 @@ struct DiskScannerView: View {
                                         let bg = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
                                         context.fill(bg, with: .color(Color.primary.opacity(0.07)))
                                         let fillWidth = max(3, size.width * CGFloat(share))
-                                        let fg = Path(roundedRect: CGRect(x: 0, y: 0, width: fillWidth, height: size.height), cornerRadius: size.height / 2)
-                                        context.fill(fg, with: .color(child.isDirectory ? Color.orange.opacity(0.75) : Color.secondary.opacity(0.5)))
+                                        let fg = Path(
+                                            roundedRect: CGRect(x: 0, y: 0, width: fillWidth, height: size.height),
+                                            cornerRadius: size.height / 2)
+                                        context.fill(
+                                            fg, with: .color(child.isDirectory ? Color.orange.opacity(0.75) : Color.secondary.opacity(0.5)))
                                     }
                                     .frame(height: 4)
                                 }
@@ -199,10 +202,12 @@ struct DiskScannerView: View {
                     }
                 }
             } else {
-                Text("Ejecuta un escaneo bajo demanda para identificar las carpetas y archivos que más espacio ocupan. Nunca corre en segundo plano.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
+                Text(
+                    "Ejecuta un escaneo bajo demanda para identificar las carpetas y archivos que más espacio ocupan. Nunca corre en segundo plano."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.vertical, 4)
             }
         }
         .alert(
@@ -225,7 +230,9 @@ struct DiskScannerView: View {
                 uiState.pendingTrashNode = nil
             }
         } message: { node in
-            Text("Se moverá «\(node.name)» (\(Formatting.diskBytes(node.sizeBytes))) a la Papelera de macOS. Podrás restaurarlo desde allí si lo necesitas.")
+            Text(
+                "Se moverá «\(node.name)» (\(Formatting.diskBytes(node.sizeBytes))) a la Papelera de macOS. Podrás restaurarlo desde allí si lo necesitas."
+            )
         }
         .alert(
             "No se pudo mover a la Papelera",
