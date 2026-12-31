@@ -86,7 +86,11 @@ public final class TVRemoteController {
         self.gracePeriodSeconds = gracePeriodSeconds
         self.session = TVRemoteSession(identityStore: identityStore)
         self.pairingClient = TVPairingClient(identityStore: identityStore)
-        self.isEnabled = defaults.bool(forKey: DefaultsKey.isEnabled)
+        if defaults.object(forKey: DefaultsKey.isEnabled) == nil {
+            self.isEnabled = true
+        } else {
+            self.isEnabled = defaults.bool(forKey: DefaultsKey.isEnabled)
+        }
         self.devices = Self.loadDevices(from: defaults)
         if let rawID = defaults.string(forKey: DefaultsKey.selectedDeviceID),
             let id = UUID(uuidString: rawID),
@@ -128,6 +132,7 @@ public final class TVRemoteController {
         if suspended {
             stopDiscovery()
             disconnectNow()
+            identityStore.invalidateCachedIdentity()
         } else if isEnabled && isExpandedUIActive {
             connectIfNeeded()
         }

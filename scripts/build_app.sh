@@ -145,6 +145,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>NSBonjourServices</key>
     <array>
         <string>_androidtvremote2._tcp</string>
+        <string>_googlecast._tcp</string>
     </array>
     <key>NSSupportsAutomaticTermination</key>
     <false/>
