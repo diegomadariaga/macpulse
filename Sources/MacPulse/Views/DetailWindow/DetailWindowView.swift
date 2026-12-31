@@ -52,6 +52,8 @@ struct DetailWindowView: View {
                             uiState: windowState.storageUIState,
                             scannerUIState: windowState.scannerUIState
                         )
+                    case .power:
+                        PowerThermalTabView(appState: appState)
                     case .tv:
                         if appState.tvRemote.isEnabled {
                             TVTabView(tvRemote: appState.tvRemote)

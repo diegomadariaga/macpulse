@@ -20,6 +20,7 @@ struct OverviewTabView: View {
                 OverviewComputeCard(appState: appState, onTap: { onSelectTab(.compute) })
                 OverviewMemoryCard(appState: appState, onTap: { onSelectTab(.memory) })
                 OverviewStorageCard(appState: appState, onTap: { onSelectTab(.storage) })
+                OverviewPowerCard(appState: appState, onTap: { onSelectTab(.power) })
                 if appState.tvRemote.isEnabled {
                     OverviewTVCard(tvRemote: appState.tvRemote, onTap: { onSelectTab(.tv) })
                 }
@@ -267,6 +268,80 @@ private struct OverviewStorageCard: View {
                     .minimumScaleFactor(0.85)
             }
             .font(.caption.weight(.medium))
+            .monospacedDigit()
+        }
+    }
+}
+
+private struct OverviewPowerCard: View {
+    let appState: AppState
+    let onTap: () -> Void
+
+    var body: some View {
+        let power = appState.powerThermal
+        let watts = appState.effectiveSystemPowerWatts
+
+        MetricCard(
+            title: "Energía y Térmico",
+            systemImage: "bolt.fill",
+            accent: .yellow,
+            trailingText: power.hasBattery
+                ? "\(Formatting.percent(power.chargePercent, decimals: 0)) · \(power.chargingState.rawValue)"
+                : power.chargingState.rawValue,
+            onTap: onTap
+        ) {
+            HStack(spacing: 16) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Consumo")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(watts.map { Formatting.watts($0) } ?? "—")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .monospacedDigit()
+                }
+                if let socTemp = power.socTemperatureC {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("SoC")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(Formatting.temperature(socTemp))
+                            .font(.title3.weight(.semibold))
+                            .monospacedDigit()
+                    }
+                }
+                Spacer(minLength: 4)
+                ThermalBadge(state: power.thermalState)
+            }
+
+            SparklineView(
+                series: [SparklineSeries(values: appState.powerWattsHistory, color: .orange)],
+                minCeiling: 15,
+                showGrid: true
+            )
+            .frame(height: 64)
+
+            HStack(spacing: 8) {
+                if let health = power.healthPercent {
+                    Text("Salud \(Formatting.percent(health, decimals: 0))")
+                        .lineLimit(1)
+                } else {
+                    Text("Fuente AC")
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if appState.siliconEnergy.isAvailable {
+                    Text("ANE \(Formatting.watts(appState.siliconEnergy.anePowerWatts, decimals: 2))")
+                        .foregroundStyle(appState.siliconEnergy.isANEActive ? .pink : .secondary)
+                        .lineLimit(1)
+                }
+                if let maxFan = power.fans.map(\.currentRPM).max() {
+                    Text(maxFan < 1 ? "Vent. 0 RPM" : "Vent. \(Formatting.rpm(maxFan))")
+                        .lineLimit(1)
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
             .monospacedDigit()
         }
     }

@@ -7,6 +7,7 @@ enum DetailTab: String, CaseIterable, Identifiable {
     case compute = "CPU y GPU"
     case memory = "Memoria"
     case storage = "Almacenamiento"
+    case power = "Energía y Térmico"
     case tv = "TV"
 
     var id: String { rawValue }
@@ -18,6 +19,7 @@ enum DetailTab: String, CaseIterable, Identifiable {
         case .compute: return "cpu"
         case .memory: return "memorychip"
         case .storage: return "internaldrive"
+        case .power: return "bolt.fill"
         case .tv: return "tv"
         }
     }
@@ -95,6 +97,7 @@ struct PopoverView: View {
                 PopoverComputeCard(appState: appState, onTap: { onOpenDetail(.compute) })
                 PopoverMemoryCard(appState: appState, onTap: { onOpenDetail(.memory) })
                 PopoverStorageCard(appState: appState, onTap: { onOpenDetail(.storage) })
+                PopoverPowerCard(appState: appState, onTap: { onOpenDetail(.power) })
                 if appState.tvRemote.isEnabled {
                     PopoverTVCard(tvRemote: appState.tvRemote, onOpenTVDetail: { onOpenDetail(.tv) })
                 }
@@ -493,6 +496,95 @@ private struct PopoverStorageCard: View {
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
             }
+        }
+    }
+}
+
+struct PopoverPowerCard: View {
+    let appState: AppState
+    let onTap: () -> Void
+
+    var body: some View {
+        let power = appState.powerThermal
+        let watts = appState.effectiveSystemPowerWatts
+
+        let trailing: String = {
+            if power.hasBattery {
+                return "\(Formatting.percent(power.chargePercent, decimals: 0)) · \(power.chargingState.rawValue)"
+            }
+            return power.chargingState.rawValue
+        }()
+
+        MetricCard(
+            title: "Energía y Térmico",
+            systemImage: power.isCharging ? "bolt.fill" : "battery.75",
+            accent: power.hasBattery && power.chargePercent <= 15 && !power.isCharging ? .red : .yellow,
+            trailingText: trailing,
+            onTap: onTap
+        ) {
+            HStack(spacing: 12) {
+                HStack(spacing: 4) {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.orange)
+                    Text(watts.map { Formatting.watts($0) } ?? "—")
+                        .font(.system(size: 14, weight: .semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+
+                if let socTemp = power.socTemperatureC {
+                    HStack(spacing: 3) {
+                        Image(systemName: "thermometer.medium")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(Formatting.temperature(socTemp))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                ThermalBadge(state: power.thermalState)
+            }
+
+            HStack(spacing: 8) {
+                if power.hasBattery {
+                    if let mins = power.timeRemainingMinutes {
+                        Text(
+                            power.isCharging
+                                ? "Carga: \(Formatting.duration(minutes: mins))" : "Restante: \(Formatting.duration(minutes: mins))"
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    } else if let health = power.healthPercent {
+                        Text("Salud \(Formatting.percent(health, decimals: 0))")
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text("Alimentación AC")
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if appState.siliconEnergy.isAvailable && appState.siliconEnergy.isANEActive {
+                    Text("ANE \(Formatting.watts(appState.siliconEnergy.anePowerWatts, decimals: 1))")
+                        .foregroundStyle(.pink)
+                        .lineLimit(1)
+                } else if let maxFan = power.fans.map(\.currentRPM).max(), maxFan >= 1 {
+                    Text("Vent. \(Formatting.rpm(maxFan))")
+                        .lineLimit(1)
+                } else if let cycles = power.cycleCount {
+                    Text("\(cycles) ciclos")
+                        .lineLimit(1)
+                }
+            }
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
         }
     }
 }

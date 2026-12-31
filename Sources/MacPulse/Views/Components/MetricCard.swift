@@ -127,3 +127,32 @@ struct PressureBadge: View {
         .background(color.opacity(0.12), in: Capsule())
     }
 }
+
+struct ThermalBadge: View {
+    let state: ThermalPressureLevel
+
+    private var color: Color {
+        switch state {
+        case .nominal: return .green
+        case .fair: return .yellow
+        case .serious: return .orange
+        case .critical: return .red
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+            Text("Térmico: \(state.rawValue)")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(color.opacity(0.12), in: Capsule())
+    }
+}

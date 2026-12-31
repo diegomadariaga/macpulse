@@ -115,4 +115,46 @@ public enum Formatting {
         let clamped = min(100, max(0, value))
         return String(format: "%.\(decimals)f%%", clamped)
     }
+
+    public static func watts(_ value: Double, decimals: Int = 1) -> String {
+        let safe = value.isFinite ? max(0, value) : 0
+        return String(format: "%.\(decimals)f W", safe)
+    }
+
+    public static func signedWatts(_ value: Double, decimals: Int = 1) -> String {
+        let safe = value.isFinite ? value : 0
+        let sign = safe > 0.05 ? "+" : (safe < -0.05 ? "−" : "")
+        return String(format: "%@%.\(decimals)f W", sign, abs(safe))
+    }
+
+    public static func compactWatts(_ value: Double) -> String {
+        let safe = value.isFinite ? max(0, value) : 0
+        if safe >= 100 {
+            return String(format: "%.0fW", safe)
+        } else if safe >= 10 {
+            return String(format: "%.1fW", safe)
+        } else {
+            return String(format: "%.1fW", safe)
+        }
+    }
+
+    public static func temperature(_ celsius: Double, decimals: Int = 1) -> String {
+        let safe = celsius.isFinite ? celsius : 0
+        return String(format: "%.\(decimals)f °C", safe)
+    }
+
+    public static func rpm(_ value: Double) -> String {
+        let safe = value.isFinite ? max(0, value) : 0
+        return String(format: "%.0f RPM", safe)
+    }
+
+    public static func duration(minutes: Int) -> String {
+        let clamped = max(0, minutes)
+        let hours = clamped / 60
+        let mins = clamped % 60
+        if hours > 0 {
+            return "\(hours) h \(mins) min"
+        }
+        return "\(mins) min"
+    }
 }
