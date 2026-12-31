@@ -89,10 +89,56 @@ final class LaunchAtLoginTests: XCTestCase {
         XCTAssertEqual(plist["Label"] as? String, "com.diegomadariaga.macpulse.test")
         XCTAssertEqual(plist["RunAtLoad"] as? Bool, true)
         XCTAssertEqual(plist["ProgramArguments"] as? [String], ["/usr/bin/open", "-a", "/Applications/MacPulse.app"])
+        XCTAssertEqual(plist["AssociatedBundleIdentifiers"] as? [String], ["com.diegomadariaga.macpulse.test"])
+        XCTAssertEqual(service.registeredBundlePath, "/Applications/MacPulse.app")
 
         try service.unregister()
         XCTAssertEqual(service.currentStatus, .notRegistered)
         XCTAssertFalse(FileManager.default.fileExists(atPath: service.plistURL.path))
+    }
+
+    @MainActor
+    func testSyncRegistrationUpdatesMovedAppPathAndSkipsTranslocationOrTrash() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macpulse-launchagent-sync-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let bundleID = "com.diegomadariaga.macpulse.sync"
+        let oldService = LaunchAgentLoginService(
+            bundleURL: URL(fileURLWithPath: "/Users/test/Downloads/MacPulse.app"),
+            bundleIdentifier: bundleID,
+            launchAgentsDirectory: tempDir
+        )
+        try oldService.register()
+        XCTAssertEqual(oldService.registeredBundlePath, "/Users/test/Downloads/MacPulse.app")
+
+        // App movida a /Applications -> refresh() debe sincronizar el plist automáticamente
+        let movedService = LaunchAgentLoginService(
+            bundleURL: URL(fileURLWithPath: "/Applications/MacPulse.app"),
+            bundleIdentifier: bundleID,
+            launchAgentsDirectory: tempDir
+        )
+        let controller = LaunchAtLoginController(service: movedService)
+        XCTAssertEqual(controller.status, .enabled)
+        XCTAssertEqual(movedService.registeredBundlePath, "/Applications/MacPulse.app")
+
+        // App ejecutándose desde AppTranslocation o Papelera -> no debe sobreescribir el plist
+        let translocated = LaunchAgentLoginService(
+            bundleURL: URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/123/d/MacPulse.app"),
+            bundleIdentifier: bundleID,
+            launchAgentsDirectory: tempDir
+        )
+        translocated.syncRegistrationIfNeeded()
+        XCTAssertEqual(movedService.registeredBundlePath, "/Applications/MacPulse.app")
+
+        let trashed = LaunchAgentLoginService(
+            bundleURL: URL(fileURLWithPath: "/Users/test/.Trash/MacPulse.app"),
+            bundleIdentifier: bundleID,
+            launchAgentsDirectory: tempDir
+        )
+        trashed.syncRegistrationIfNeeded()
+        XCTAssertEqual(movedService.registeredBundlePath, "/Applications/MacPulse.app")
     }
 
     func testNonAppBundleIsUnavailable() {

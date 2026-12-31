@@ -33,3 +33,9 @@ jobs:
 
       - name: Run tests
         run: ./scripts/run_tests.sh
+
+      - name: Build MacPulse executable (release)
+        run: swift build -c release
+
+      - name: Assemble and verify MacPulse.app bundle
+        run: ./scripts/build_app.sh --version 0.0.0-ci

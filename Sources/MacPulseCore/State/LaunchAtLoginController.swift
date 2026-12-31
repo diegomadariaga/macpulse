@@ -24,6 +24,11 @@ public protocol LaunchAtLoginService: Sendable {
     var currentStatus: LaunchAtLoginStatus { get }
     func register() throws
     func unregister() throws
+    func syncRegistrationIfNeeded()
+}
+
+extension LaunchAtLoginService {
+    public func syncRegistrationIfNeeded() {}
 }
 
 /// Implementación basada en `~/Library/LaunchAgents/<bundle-id>.plist`.
@@ -59,8 +64,39 @@ public struct LaunchAgentLoginService: LaunchAtLoginService {
         launchAgentsDirectory.appendingPathComponent("\(bundleIdentifier).plist", isDirectory: false)
     }
 
+    private var standardizedBundleURL: URL {
+        bundleURL.standardizedFileURL
+    }
+
     private var isAppBundle: Bool {
-        bundleURL.pathExtension.lowercased() == "app"
+        standardizedBundleURL.pathExtension.lowercased() == "app"
+    }
+
+    private var isRelocatableAppBundle: Bool {
+        guard isAppBundle else { return false }
+        let path = standardizedBundleURL.path
+        if path.contains("/AppTranslocation/") || path.contains("/.Trash/") {
+            return false
+        }
+        if let values = try? standardizedBundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]),
+            values.volumeIsReadOnly == true
+        {
+            return false
+        }
+        return true
+    }
+
+    public var registeredBundlePath: String? {
+        guard let data = try? Data(contentsOf: plistURL),
+            let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+            let args = plist["ProgramArguments"] as? [String],
+            args.count >= 3,
+            args[0] == "/usr/bin/open",
+            args[1] == "-a"
+        else {
+            return nil
+        }
+        return args[2]
     }
 
     public var currentStatus: LaunchAtLoginStatus {
@@ -78,7 +114,8 @@ public struct LaunchAgentLoginService: LaunchAtLoginService {
 
         let plist: [String: Any] = [
             "Label": bundleIdentifier,
-            "ProgramArguments": ["/usr/bin/open", "-a", bundleURL.path],
+            "ProgramArguments": ["/usr/bin/open", "-a", standardizedBundleURL.path],
+            "AssociatedBundleIdentifiers": [bundleIdentifier],
             "RunAtLoad": true,
             "LimitLoadToSessionType": "Aqua"
         ]
@@ -89,6 +126,26 @@ public struct LaunchAgentLoginService: LaunchAtLoginService {
             options: 0
         )
         try data.write(to: plistURL, options: .atomic)
+    }
+
+    public func syncRegistrationIfNeeded() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: plistURL.path), isRelocatableAppBundle else { return }
+
+        let expectedArgs = ["/usr/bin/open", "-a", standardizedBundleURL.path]
+        let expectedAssociated = [bundleIdentifier]
+
+        if let data = try? Data(contentsOf: plistURL),
+            let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+            let args = plist["ProgramArguments"] as? [String],
+            args == expectedArgs,
+            let associated = plist["AssociatedBundleIdentifiers"] as? [String],
+            associated == expectedAssociated
+        {
+            return
+        }
+
+        try? register()
     }
 
     public func unregister() throws {
@@ -118,11 +175,13 @@ public final class LaunchAtLoginController {
 
     public init(service: any LaunchAtLoginService = LaunchAgentLoginService()) {
         self.service = service
+        service.syncRegistrationIfNeeded()
         self.status = service.currentStatus
     }
 
     /// Sincroniza el estado con el archivo LaunchAgent en disco.
     public func refresh() {
+        service.syncRegistrationIfNeeded()
         status = service.currentStatus
         errorMessage = nil
     }

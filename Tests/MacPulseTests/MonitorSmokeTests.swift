@@ -121,7 +121,10 @@ final class MonitorSmokeTests: XCTestCase {
 
     func testNetworkMonitorCounterDeltaAndIPv6Classification() {
         XCTAssertEqual(NetworkMonitor.counterDelta(current: 500, previous: 200), 300)
+        XCTAssertEqual(NetworkMonitor.counterDelta(current: 200, previous: 200), 0)
         XCTAssertEqual(NetworkMonitor.counterDelta(current: 100, previous: 200), 0)
+        XCTAssertEqual(NetworkMonitor.counterDelta(current: UInt64.max, previous: UInt64.max - 42), 42)
+        XCTAssertEqual(NetworkMonitor.counterDelta(current: 10, previous: UInt64.max), 0)
         let largePrev: UInt64 = UInt64(UInt32.max) + 100
         let largeCurr: UInt64 = largePrev + 1_000_000_000
         XCTAssertEqual(NetworkMonitor.counterDelta(current: largeCurr, previous: largePrev), 1_000_000_000)

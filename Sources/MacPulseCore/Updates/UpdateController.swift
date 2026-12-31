@@ -59,7 +59,7 @@ public final class UpdateController {
         service.releasesWebURL
     }
 
-    private let service: UpdateService
+    private let service: any UpdateServicing
     private let defaults: UserDefaults
     private let bundleURL: URL
     private var launchCheckTask: Task<Void, Never>?
@@ -70,10 +70,12 @@ public final class UpdateController {
         static let checkOnLaunch = "macpulse.updates.checkOnLaunch"
         static let autoUpdateEnabled = "macpulse.updates.autoUpdateEnabled"
         static let skippedVersion = "macpulse.updates.skippedVersion"
+        static let latestReleaseETag = "macpulse.updates.latestReleaseETag"
+        static let latestReleasePayload = "macpulse.updates.latestReleasePayload"
     }
 
     public init(
-        service: UpdateService = UpdateService(),
+        service: any UpdateServicing = UpdateService(),
         defaults: UserDefaults = .standard,
         bundle: Bundle = .main
     ) {
@@ -84,6 +86,27 @@ public final class UpdateController {
         let rawVersion = (bundle.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.0.0"
         self.currentVersionString = rawVersion
         self.currentVersion = SemVer(rawVersion) ?? SemVer(major: 0, minor: 0, patch: 0)
+
+        if defaults.object(forKey: DefaultsKey.checkOnLaunch) == nil {
+            self.checkForUpdatesOnLaunch = true
+        } else {
+            self.checkForUpdatesOnLaunch = defaults.bool(forKey: DefaultsKey.checkOnLaunch)
+        }
+        self.autoUpdateEnabled = defaults.bool(forKey: DefaultsKey.autoUpdateEnabled)
+        self.skippedVersion = defaults.string(forKey: DefaultsKey.skippedVersion)
+    }
+
+    public init(
+        service: any UpdateServicing = UpdateService(),
+        defaults: UserDefaults = .standard,
+        bundleURL: URL,
+        currentVersionString: String
+    ) {
+        self.service = service
+        self.defaults = defaults
+        self.bundleURL = bundleURL
+        self.currentVersionString = currentVersionString
+        self.currentVersion = SemVer(currentVersionString) ?? SemVer(major: 0, minor: 0, patch: 0)
 
         if defaults.object(forKey: DefaultsKey.checkOnLaunch) == nil {
             self.checkForUpdatesOnLaunch = true
@@ -161,6 +184,9 @@ public final class UpdateController {
 
     public func skipVersion(_ release: UpdateRelease) {
         skippedVersion = release.version.description
+        if case .available(let current) = status, current.version == release.version {
+            status = .idle
+        }
     }
 
     public func dismissError() {
@@ -180,12 +206,39 @@ public final class UpdateController {
         status = .checking
 
         do {
-            let latest = try await service.fetchLatestRelease(currentVersion: currentVersionString)
+            let savedETag = defaults.string(forKey: DefaultsKey.latestReleaseETag)
+            let savedPayload = defaults.data(forKey: DefaultsKey.latestReleasePayload)
+            let result = try await service.fetchLatestReleaseConditional(
+                currentVersion: currentVersionString,
+                etag: savedETag,
+                cachedPayload: savedPayload
+            )
+            if !result.wasNotModified {
+                if let etag = result.etag, !etag.isEmpty {
+                    defaults.set(etag, forKey: DefaultsKey.latestReleaseETag)
+                } else {
+                    defaults.removeObject(forKey: DefaultsKey.latestReleaseETag)
+                }
+                if let rawPayload = result.rawPayload {
+                    defaults.set(rawPayload, forKey: DefaultsKey.latestReleasePayload)
+                } else {
+                    defaults.removeObject(forKey: DefaultsKey.latestReleasePayload)
+                }
+            }
+
+            let latest = result.release
             let now = Date()
             lastCheckedAt = now
 
             if latest.version > currentVersion {
                 availableRelease = latest
+                let isSkipped = (skippedVersion == latest.version.description)
+
+                if !userInitiated && isSkipped {
+                    status = .idle
+                    return
+                }
+
                 status = .available(latest)
 
                 if autoUpdateEnabled && !userInitiated {
@@ -208,7 +261,11 @@ public final class UpdateController {
                 status = .error(error.localizedDescription)
             } else {
                 // En chequeos automáticos (ej. sin conexión al encender el Mac), fallar silenciosamente
-                status = availableRelease.map { .available($0) } ?? .idle
+                if let availableRelease, skippedVersion != availableRelease.version.description {
+                    status = .available(availableRelease)
+                } else {
+                    status = .idle
+                }
             }
         }
     }
@@ -218,6 +275,19 @@ public final class UpdateController {
             .appendingPathComponent("macpulse-update-\(UUID().uuidString)", isDirectory: true)
 
         do {
+            guard let sha256URL = release.sha256URL else {
+                throw UpdateError.missingChecksum
+            }
+            let signatureURL: URL?
+            if service.requiresCryptographicSignature {
+                guard let url = release.signatureURL else {
+                    throw UpdateError.missingSignature
+                }
+                signatureURL = url
+            } else {
+                signatureURL = nil
+            }
+
             try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
             status = .downloading(release: release, progress: 0)
 
@@ -233,9 +303,11 @@ public final class UpdateController {
                 }
             }
 
-            if let sha256URL = release.sha256URL {
-                status = .verifying(release: release)
-                try await service.verifyChecksum(computedHex: sha256Hex, sha256URL: sha256URL)
+            status = .verifying(release: release)
+            try await service.verifyChecksum(computedHex: sha256Hex, sha256URL: sha256URL)
+
+            if let signatureURL {
+                try await service.verifyEd25519Signature(of: archiveURL, signatureURL: signatureURL)
             }
 
             status = .installing(release: release)
@@ -247,7 +319,12 @@ public final class UpdateController {
             try service.launchInstallerAndRelaunch(
                 newAppURL: extractedAppURL,
                 targetAppURL: targetAppURL,
-                stagingDirectory: stagingDir
+                stagingDirectory: stagingDir,
+                currentPID: ProcessInfo.processInfo.processIdentifier,
+                openExecutablePath: "/usr/bin/open",
+                relaunchDelaySeconds: 0.5,
+                relaunchRetryDelaySeconds: 0.5,
+                maxRelaunchAttempts: 5
             )
 
             // Cerrar la instancia actual para que el helper complete el reemplazo y abra la nueva versión

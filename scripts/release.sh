@@ -11,6 +11,16 @@ SHA_PATH="${DMG_PATH}.sha256"
 ZIP_NAME="${APP_NAME}.zip"
 ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 ZIP_SHA_PATH="${ZIP_PATH}.sha256"
+DMG_SIG_PATH="${DMG_PATH}.sig"
+ZIP_SIG_PATH="${ZIP_PATH}.sig"
+CASK_PATH="$DIST_DIR/macpulse.rb"
+
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+ED25519_PRIVATE_KEY="${ED25519_PRIVATE_KEY:-}"
+NOTARYTOOL_KEYCHAIN_PROFILE="${NOTARYTOOL_KEYCHAIN_PROFILE:-}"
+APPLE_ID="${APPLE_ID:-}"
+APPLE_TEAM_ID="${APPLE_TEAM_ID:-}"
+APPLE_APP_SPECIFIC_PASSWORD="${APPLE_APP_SPECIFIC_PASSWORD:-}"
 
 DRY_RUN=false
 SKIP_TESTS=false
@@ -124,10 +134,44 @@ fi
 
 echo "==> Empaquetando ${DMG_NAME} y ${ZIP_NAME}..."
 mkdir -p "$DIST_DIR"
-rm -f "$DMG_PATH" "$SHA_PATH" "$ZIP_PATH" "$ZIP_SHA_PATH"
+rm -f "$DMG_PATH" "$SHA_PATH" "$ZIP_PATH" "$ZIP_SHA_PATH" "$DMG_SIG_PATH" "$ZIP_SIG_PATH" "$CASK_PATH"
 
 STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/macpulse-dmg.XXXXXX")"
-trap 'rm -rf "$STAGING_DIR"' EXIT
+NOTES_FILE=""
+trap 'rm -rf "$STAGING_DIR" ${NOTES_FILE:+"$NOTES_FILE"}' EXIT
+
+CAN_NOTARIZE=false
+if [[ "$CODESIGN_IDENTITY" != "-" ]]; then
+    if [[ -n "$NOTARYTOOL_KEYCHAIN_PROFILE" ]]; then
+        CAN_NOTARIZE=true
+    elif [[ -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_SPECIFIC_PASSWORD" ]]; then
+        CAN_NOTARIZE=true
+    fi
+fi
+
+notarize_file() {
+    local target="$1"
+    if [[ -n "$NOTARYTOOL_KEYCHAIN_PROFILE" ]]; then
+        xcrun notarytool submit "$target" \
+            --keychain-profile "$NOTARYTOOL_KEYCHAIN_PROFILE" \
+            --wait
+    else
+        xcrun notarytool submit "$target" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --wait
+    fi
+}
+
+if [[ "$CAN_NOTARIZE" == "true" ]]; then
+    echo "==> Notarizando ${APP_NAME}.app con Apple..."
+    APP_NOTARY_ZIP="$STAGING_DIR/${APP_NAME}-notary.zip"
+    ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$APP_NOTARY_ZIP"
+    notarize_file "$APP_NOTARY_ZIP"
+    xcrun stapler staple "$APP_BUNDLE"
+    rm -f "$APP_NOTARY_ZIP"
+fi
 
 cp -R "$APP_BUNDLE" "$STAGING_DIR/${APP_NAME}.app"
 ln -s /Applications "$STAGING_DIR/Applications"
@@ -139,6 +183,12 @@ hdiutil create \
     -format UDZO \
     "$DMG_PATH" >/dev/null
 
+if [[ "$CAN_NOTARIZE" == "true" ]]; then
+    echo "==> Notarizando ${DMG_NAME} con Apple..."
+    notarize_file "$DMG_PATH"
+    xcrun stapler staple "$DMG_PATH"
+fi
+
 SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
 printf "%s  %s\n" "$SHA256" "$DMG_NAME" > "$SHA_PATH"
 
@@ -147,10 +197,57 @@ ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
 ZIP_SHA256="$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')"
 printf "%s  %s\n" "$ZIP_SHA256" "$ZIP_NAME" > "$ZIP_SHA_PATH"
 
-echo "✓ DMG generado: $DMG_PATH"
-echo "✓ SHA-256 DMG:  $SHA256"
-echo "✓ ZIP generado: $ZIP_PATH"
-echo "✓ SHA-256 ZIP:  $ZIP_SHA256"
+RELEASE_ASSETS=("$DMG_PATH" "$SHA_PATH" "$ZIP_PATH" "$ZIP_SHA_PATH")
+
+if [[ -n "$ED25519_PRIVATE_KEY" ]]; then
+    echo "==> Firmando artefactos con Ed25519..."
+    swift "$ROOT_DIR/scripts/ed25519_sign.swift" sign "$DMG_PATH" "$DMG_SIG_PATH"
+    swift "$ROOT_DIR/scripts/ed25519_sign.swift" sign "$ZIP_PATH" "$ZIP_SIG_PATH"
+    RELEASE_ASSETS+=("$DMG_SIG_PATH" "$ZIP_SIG_PATH")
+    echo "✓ Firmas Ed25519 generadas: $DMG_SIG_PATH, $ZIP_SIG_PATH"
+fi
+
+POSTFLIGHT_BLOCK=""
+if [[ "$CODESIGN_IDENTITY" == "-" ]]; then
+    POSTFLIGHT_BLOCK='
+  postflight do
+    system_command "/usr/bin/xattr",
+                   args: ["-dr", "com.apple.quarantine", "#{appdir}/MacPulse.app"],
+                   sudo: false
+  end
+'
+fi
+
+cat > "$CASK_PATH" <<EOF
+cask "macpulse" do
+  version "${VERSION}"
+  sha256 "${SHA256}"
+
+  url "https://github.com/diegomadariaga/macpulse/releases/download/v#{version}/MacPulse.dmg"
+  name "MacPulse"
+  desc "Lightweight native macOS system monitor for Apple Silicon in the menu bar"
+  homepage "https://github.com/diegomadariaga/macpulse"
+
+  depends_on macos: ">= :sonoma"
+  depends_on arch: :arm64
+
+  app "MacPulse.app"
+${POSTFLIGHT_BLOCK}
+  zap trash: [
+    "~/Library/LaunchAgents/com.diegomadariaga.macpulse.plist",
+    "~/Library/Preferences/com.diegomadariaga.macpulse.plist",
+    "~/Library/Application Support/MacPulse",
+  ]
+end
+EOF
+
+RELEASE_ASSETS+=("$CASK_PATH")
+
+echo "✓ DMG generado:  $DMG_PATH"
+echo "✓ SHA-256 DMG:   $SHA256"
+echo "✓ ZIP generado:  $ZIP_PATH"
+echo "✓ SHA-256 ZIP:   $ZIP_SHA256"
+echo "✓ Cask generado: $CASK_PATH"
 
 if [[ "$DRY_RUN" == "true" ]]; then
     echo "==> Dry-run completado. No se crearon tags ni se publicó en GitHub."
@@ -162,7 +259,6 @@ git tag -a "$TAG" -m "Release ${TAG}"
 git push origin "$TAG"
 
 NOTES_FILE="$(mktemp "${TMPDIR:-/tmp}/macpulse-notes.XXXXXX")"
-trap 'rm -rf "$STAGING_DIR" "$NOTES_FILE"' EXIT
 
 cat > "$NOTES_FILE" <<EOF
 ## Installation
@@ -183,7 +279,7 @@ ${ZIP_SHA256}  ${ZIP_NAME}
 EOF
 
 echo "==> Publicando release ${TAG} en GitHub..."
-gh release create "$TAG" "$DMG_PATH" "$SHA_PATH" "$ZIP_PATH" "$ZIP_SHA_PATH" \
+gh release create "$TAG" "${RELEASE_ASSETS[@]}" \
     --title "${APP_NAME} ${TAG}" \
     --notes-file "$NOTES_FILE" \
     --generate-notes

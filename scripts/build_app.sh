@@ -6,6 +6,8 @@ APP_NAME="MacPulse"
 BUNDLE_ID="com.diegomadariaga.macpulse"
 VERSION="${VERSION:-1.0.0}"
 BUILD_NUMBER="${BUILD_NUMBER:-}"
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+UPDATE_SIGNING_PUBLIC_KEY="${UPDATE_SIGNING_PUBLIC_KEY:-}"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 DIRECT_DIR="$ROOT_DIR/.build/direct"
@@ -44,9 +46,17 @@ echo "→ Compilando $APP_NAME en modo release (Apple Silicon, Swift 6)..."
 cd "$ROOT_DIR"
 
 BIN_PATH=""
-if swift build -c release >/dev/null 2>&1; then
+BUILD_LOG="$(mktemp "${TMPDIR:-/tmp}/macpulse-build.XXXXXX")"
+trap 'rm -f "$BUILD_LOG"' EXIT
+
+if command -v swift >/dev/null 2>&1 && swift build -c release >"$BUILD_LOG" 2>&1; then
     BIN_PATH="$ROOT_DIR/.build/release/$APP_NAME"
 else
+    if command -v xcrun >/dev/null 2>&1 && xcrun --find xctest >/dev/null 2>&1; then
+        echo "Error: falló 'swift build -c release':" >&2
+        cat "$BUILD_LOG" >&2
+        exit 1
+    fi
     echo "  (Usando compilación directa con swiftc para CommandLineTools)"
     rm -rf "$DIRECT_DIR"
     mkdir -p "$DIRECT_DIR"
@@ -105,6 +115,12 @@ if [[ -z "$BUILD_NUMBER" ]]; then
     fi
 fi
 
+UPDATE_KEY_PLIST=""
+if [[ -n "$UPDATE_SIGNING_PUBLIC_KEY" ]]; then
+    UPDATE_KEY_PLIST="    <key>MacPulseUpdatePublicKey</key>
+    <string>${UPDATE_SIGNING_PUBLIC_KEY}</string>"
+fi
+
 cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -149,12 +165,21 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     </array>
     <key>NSSupportsAutomaticTermination</key>
     <false/>
+${UPDATE_KEY_PLIST}
 </dict>
 </plist>
 EOF
 
-# Firma ad-hoc local para que macOS reconozca el bundle sin errores de código
-codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+if [[ "$CODESIGN_IDENTITY" == "-" ]]; then
+    echo "→ Firmando bundle (ad-hoc)..."
+    codesign --force --deep --sign - "$APP_BUNDLE"
+else
+    echo "→ Firmando bundle con identidad Developer ID..."
+    codesign --force --deep --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP_BUNDLE"
+fi
+
+echo "→ Verificando integridad de firma..."
+codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "✓ Bundle generado en: $APP_BUNDLE"
 

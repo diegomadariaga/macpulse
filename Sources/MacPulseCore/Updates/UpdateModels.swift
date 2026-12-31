@@ -15,6 +15,7 @@ public struct UpdateRelease: Sendable, Equatable {
     public let assetName: String
     public let assetKind: UpdateAssetKind
     public let sha256URL: URL?
+    public let signatureURL: URL?
     public let publishedAt: Date?
 
     public init(
@@ -27,6 +28,7 @@ public struct UpdateRelease: Sendable, Equatable {
         assetName: String,
         assetKind: UpdateAssetKind,
         sha256URL: URL?,
+        signatureURL: URL? = nil,
         publishedAt: Date?
     ) {
         self.version = version
@@ -38,7 +40,27 @@ public struct UpdateRelease: Sendable, Equatable {
         self.assetName = assetName
         self.assetKind = assetKind
         self.sha256URL = sha256URL
+        self.signatureURL = signatureURL
         self.publishedAt = publishedAt
+    }
+}
+
+public struct ReleaseFetchResult: Sendable, Equatable {
+    public let release: UpdateRelease
+    public let etag: String?
+    public let rawPayload: Data?
+    public let wasNotModified: Bool
+
+    public init(
+        release: UpdateRelease,
+        etag: String?,
+        rawPayload: Data?,
+        wasNotModified: Bool
+    ) {
+        self.release = release
+        self.etag = etag
+        self.rawPayload = rawPayload
+        self.wasNotModified = wasNotModified
     }
 }
 
@@ -57,6 +79,10 @@ public enum UpdateError: LocalizedError, Sendable, Equatable {
     case networkFailure(String)
     case invalidResponse
     case noCompatibleAsset
+    case missingChecksum
+    case missingSignature
+    case invalidSignature
+    case invalidCodeSignature(String)
     case checksumMismatch(expected: String, actual: String)
     case extractionFailed(String)
     case invalidAppBundle(String)
@@ -71,6 +97,14 @@ public enum UpdateError: LocalizedError, Sendable, Equatable {
             return "La respuesta del servidor de actualizaciones no es válida."
         case .noCompatibleAsset:
             return "El release no contiene un paquete compatible (MacPulse.zip o MacPulse.dmg)."
+        case .missingChecksum:
+            return "El release no incluye archivo de verificación SHA-256. Instalación cancelada por seguridad."
+        case .missingSignature:
+            return "El release no incluye firma criptográfica Ed25519. Instalación cancelada por seguridad."
+        case .invalidSignature:
+            return "La firma criptográfica Ed25519 no es válida. Descarga cancelada por seguridad."
+        case .invalidCodeSignature(let detail):
+            return "La firma de código de MacPulse.app no es válida: \(detail)"
         case .checksumMismatch:
             return "La verificación de integridad (SHA-256) falló. Descarga cancelada por seguridad."
         case .extractionFailed(let detail):
