@@ -9,6 +9,7 @@ struct MetricCard<Content: View>: View {
     let onTap: (() -> Void)?
     let headerOnlyTap: Bool
     @ViewBuilder let content: Content
+    @State private var isHovered = false
 
     init(
         title: String,
@@ -59,11 +60,14 @@ struct MetricCard<Content: View>: View {
     var body: some View {
         let card = VStack(alignment: .leading, spacing: 8) {
             if headerOnlyTap && onTap != nil {
-                headerRow
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        onTap?()
-                    }
+                Button {
+                    onTap?()
+                } label: {
+                    headerRow
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { isHovered = $0 }
             } else {
                 headerRow
             }
@@ -74,12 +78,22 @@ struct MetricCard<Content: View>: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                .fill(Color.primary.opacity(isHovered && onTap != nil ? 0.03 : 0))
+                .allowsHitTesting(false)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(isHovered && onTap != nil ? 0.18 : 0.08), lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
         if !headerOnlyTap, let onTap {
-            card.onTapGesture(perform: onTap)
+            Button(action: onTap) {
+                card
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .onHover { isHovered = $0 }
         } else {
             card
         }

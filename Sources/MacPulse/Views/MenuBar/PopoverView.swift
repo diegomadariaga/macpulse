@@ -158,6 +158,13 @@ private struct PopoverUpdateBanner: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
+                if updater.onPromptUserForUpdate != nil {
+                    Button("Ver") {
+                        updater.onPromptUserForUpdate?(release)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
                 Button("Actualizar") {
                     updater.installUpdate(release)
                 }
@@ -507,12 +514,29 @@ struct MemorySegmentedBar: View {
                 (Double(memory.compressedBytes) / total, .purple)
             ]
 
+            let activeSegments = segments.filter { $0.0 > 0 }
+            guard !activeSegments.isEmpty else { return }
+
+            let gap: CGFloat = 1.0
+            let totalGaps = CGFloat(max(0, activeSegments.count - 1)) * gap
+            let usableWidth = max(0, size.width - totalGaps)
+            guard usableWidth > 0 else { return }
+
+            let fractionSum = activeSegments.reduce(0.0) { $0 + $1.0 }
+            let normScale = fractionSum > 1.0 ? (1.0 / fractionSum) : 1.0
+            var widths = activeSegments.map { max(2.0, usableWidth * CGFloat($0.0 * normScale)) }
+            let totalWidth = widths.reduce(0, +)
+            if totalWidth > usableWidth && totalWidth > 0 {
+                let fitScale = usableWidth / totalWidth
+                widths = widths.map { $0 * fitScale }
+            }
+
             var x: CGFloat = 0
-            for (frac, color) in segments where frac > 0 {
-                let w = max(2, size.width * CGFloat(frac))
+            for (idx, segment) in activeSegments.enumerated() {
+                let w = widths[idx]
                 let rect = CGRect(x: x, y: 0, width: w, height: size.height)
-                context.fill(Path(rect), with: .color(color))
-                x += w + 1
+                context.fill(Path(rect), with: .color(segment.1))
+                x += w + gap
             }
         }
     }

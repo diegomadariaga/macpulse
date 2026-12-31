@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Darwin
 
 public final class ProcessMonitor: @unchecked Sendable {
@@ -6,12 +7,19 @@ public final class ProcessMonitor: @unchecked Sendable {
         let pid: Int32
         let cpuPercent: Double
         let memoryBytes: UInt64
+        let startAbsTime: UInt64
+    }
+
+    private struct CachedProcessMeta {
+        let name: String
+        let path: String?
+        let startAbsTime: UInt64
     }
 
     private let lock = NSLock()
     private var previousCPUTimeNs: [Int32: UInt64] = [:]
     private var scratchCPUTimeNs: [Int32: UInt64] = [:]
-    private var cachedNames: [Int32: String] = [:]
+    private var cachedMeta: [Int32: CachedProcessMeta] = [:]
     private var deadPIDs: [Int32] = []
     private var pidBuffer: [Int32] = []
     private var nameBuffer = [UInt8](repeating: 0, count: 256)
@@ -67,16 +75,36 @@ public final class ProcessMonitor: @unchecked Sendable {
         let taskInfoSize = Int32(MemoryLayout<proc_taskinfo>.stride)
         let elapsedNs = elapsed.map { $0 * 1_000_000_000.0 }
 
-        // Fase 1: solo leer tiempos de CPU y memoria residente; mantener top-K sin resolver nombres ni rutas
+        // Fase 1: leer tiempos de CPU y physical footprint (ri_phys_footprint) vía proc_pid_rusage,
+        // con fallback a PROC_PIDTASKINFO si rusage falla transitoriamente.
         for i in 0..<pidCount {
             let pid = pidBuffer[i]
             guard pid > 0 else { continue }
 
-            var taskInfo = proc_taskinfo()
-            let res = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &taskInfo, taskInfoSize)
-            guard res == taskInfoSize else { continue }
+            let totalTicks: UInt64
+            let memBytes: UInt64
+            let startAbsTime: UInt64
 
-            let totalTicks = taskInfo.pti_total_user &+ taskInfo.pti_total_system
+            var rusage = rusage_info_v4()
+            let rusageRes = withUnsafeMutablePointer(to: &rusage) { ptr -> Int32 in
+                ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { infoPtr in
+                    proc_pid_rusage(pid, RUSAGE_INFO_V4, infoPtr)
+                }
+            }
+
+            if rusageRes == 0 {
+                totalTicks = rusage.ri_user_time &+ rusage.ri_system_time
+                memBytes = rusage.ri_phys_footprint > 0 ? rusage.ri_phys_footprint : rusage.ri_resident_size
+                startAbsTime = rusage.ri_proc_start_abstime
+            } else {
+                var taskInfo = proc_taskinfo()
+                let res = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &taskInfo, taskInfoSize)
+                guard res == taskInfoSize else { continue }
+                totalTicks = taskInfo.pti_total_user &+ taskInfo.pti_total_system
+                memBytes = taskInfo.pti_resident_size
+                startAbsTime = 0
+            }
+
             let totalNs = (totalTicks / timebaseDenom) * timebaseNumer + ((totalTicks % timebaseDenom) * timebaseNumer) / timebaseDenom
             scratchCPUTimeNs[pid] = totalNs
 
@@ -86,85 +114,97 @@ public final class ProcessMonitor: @unchecked Sendable {
                 cpuPct = (deltaNs / elapsedNs) * 100.0
             }
 
-            let memBytes = taskInfo.pti_resident_size
             if cpuPct < 0.05 && memBytes < 4 * 1024 * 1024 {
                 continue
             }
 
-            let entry = RawProcessEntry(pid: pid, cpuPercent: cpuPct, memoryBytes: memBytes)
+            let entry = RawProcessEntry(pid: pid, cpuPercent: cpuPct, memoryBytes: memBytes, startAbsTime: startAbsTime)
             insertTopK(entry, into: &topCPUEntries, limit: limit) { $0.cpuPercent > $1.cpuPercent }
             insertTopK(entry, into: &topMemEntries, limit: limit) { $0.memoryBytes > $1.memoryBytes }
         }
 
         swap(&previousCPUTimeNs, &scratchCPUTimeNs)
 
-        // Purgar caché de nombres in-place cada 30 muestras para evitar realojar el diccionario en cada tick
+        // Purgar caché de metadatos in-place cada 30 muestras para evitar realojar el diccionario en cada tick
         sampleCounter &+= 1
         if sampleCounter >= 30 {
             sampleCounter = 0
-            if !cachedNames.isEmpty {
+            if !cachedMeta.isEmpty {
                 deadPIDs.removeAll(keepingCapacity: true)
-                for pid in cachedNames.keys where previousCPUTimeNs[pid] == nil {
+                for pid in cachedMeta.keys where previousCPUTimeNs[pid] == nil {
                     deadPIDs.append(pid)
                 }
                 for pid in deadPIDs {
-                    cachedNames.removeValue(forKey: pid)
+                    cachedMeta.removeValue(forKey: pid)
                 }
             }
         }
 
-        // Fase 2: resolver proc_name (y proc_pidpath solo como fallback) únicamente para los <= 2*K ganadores
-        func resolveName(for pid: Int32) -> String {
-            if let cached = cachedNames[pid] {
+        // Fase 2: resolver nombre completo y ruta únicamente para los <= 2*K ganadores
+        func resolveMeta(for pid: Int32, startAbsTime: UInt64) -> CachedProcessMeta {
+            if let cached = cachedMeta[pid], startAbsTime == 0 || cached.startAbsTime == startAbsTime {
                 return cached
             }
 
-            nameBuffer[0] = 0
-            let nameLen = nameBuffer.withUnsafeMutableBytes { rawBuf in
-                proc_name(pid, rawBuf.baseAddress, UInt32(rawBuf.count))
+            pathBuffer[0] = 0
+            let pathLen = pathBuffer.withUnsafeMutableBytes { rawBuf in
+                proc_pidpath(pid, rawBuf.baseAddress, UInt32(rawBuf.count))
             }
+            var resolvedPath: String?
+            if pathLen > 0 {
+                let safeLen = min(Int(pathLen), pathBuffer.count)
+                let end = pathBuffer[..<safeLen].firstIndex(of: 0) ?? safeLen
+                let pathStr = String(decoding: pathBuffer[..<end], as: UTF8.self)
+                if !pathStr.isEmpty {
+                    resolvedPath = pathStr
+                }
+            }
+
             var procName = ""
-            if nameLen > 0 {
-                let safeLen = min(Int(nameLen), nameBuffer.count)
-                let end = nameBuffer[..<safeLen].firstIndex(of: 0) ?? safeLen
-                procName = String(decoding: nameBuffer[..<end], as: UTF8.self)
+            if let localized = NSRunningApplication(processIdentifier: pid)?.localizedName, !localized.isEmpty {
+                procName = localized
+            } else if let resolvedPath {
+                procName = (resolvedPath as NSString).lastPathComponent
             }
 
             if procName.isEmpty {
-                pathBuffer[0] = 0
-                let pathLen = pathBuffer.withUnsafeMutableBytes { rawBuf in
-                    proc_pidpath(pid, rawBuf.baseAddress, UInt32(rawBuf.count))
+                nameBuffer[0] = 0
+                let nameLen = nameBuffer.withUnsafeMutableBytes { rawBuf in
+                    proc_name(pid, rawBuf.baseAddress, UInt32(rawBuf.count))
                 }
-                if pathLen > 0 {
-                    let safeLen = min(Int(pathLen), pathBuffer.count)
-                    let end = pathBuffer[..<safeLen].firstIndex(of: 0) ?? safeLen
-                    let pathStr = String(decoding: pathBuffer[..<end], as: UTF8.self)
-                    procName = (pathStr as NSString).lastPathComponent
+                if nameLen > 0 {
+                    let safeLen = min(Int(nameLen), nameBuffer.count)
+                    let end = nameBuffer[..<safeLen].firstIndex(of: 0) ?? safeLen
+                    procName = String(decoding: nameBuffer[..<end], as: UTF8.self)
                 }
             }
 
             if procName.isEmpty {
                 procName = "PID \(pid)"
             }
-            cachedNames[pid] = procName
-            return procName
+
+            let meta = CachedProcessMeta(name: procName, path: resolvedPath, startAbsTime: startAbsTime)
+            cachedMeta[pid] = meta
+            return meta
         }
 
         let topCPU = topCPUEntries.map { entry in
-            ProcessSample(
+            let meta = resolveMeta(for: entry.pid, startAbsTime: entry.startAbsTime)
+            return ProcessSample(
                 pid: entry.pid,
-                name: resolveName(for: entry.pid),
-                path: nil,
+                name: meta.name,
+                path: meta.path,
                 cpuPercent: entry.cpuPercent,
                 memoryBytes: entry.memoryBytes
             )
         }
 
         let topMemory = topMemEntries.map { entry in
-            ProcessSample(
+            let meta = resolveMeta(for: entry.pid, startAbsTime: entry.startAbsTime)
+            return ProcessSample(
                 pid: entry.pid,
-                name: resolveName(for: entry.pid),
-                path: nil,
+                name: meta.name,
+                path: meta.path,
                 cpuPercent: entry.cpuPercent,
                 memoryBytes: entry.memoryBytes
             )

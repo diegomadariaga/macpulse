@@ -12,7 +12,7 @@ final class DetailWindowState {
 
 @main
 @MainActor
-final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
+final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate, NSMenuDelegate {
     private let appState = AppState()
     private let popoverUIState = PopoverUIState()
     private let detailWindowState = DetailWindowState()
@@ -35,6 +35,7 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        setupMainMenu()
         setupStatusItem()
         setupPopover()
 
@@ -72,6 +73,8 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
     private func updateStatusItemAppearance() {
         guard let button = statusItem.button else { return }
+        button.setAccessibilityLabel("MacPulse")
+        button.setAccessibilityValue(appState.menuBarTitle ?? "Inactivo")
         let scale = button.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
 
         switch StatusBarRenderer.renderIfNeeded(appState: appState, backingScale: scale) {
@@ -115,6 +118,14 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
+        if let event = NSApp.currentEvent,
+            event.type == .rightMouseUp
+                || (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
+        {
+            showStatusContextMenu()
+            return
+        }
+
         guard let button = statusItem.button else { return }
         if popover.isShown {
             popover.performClose(sender)
@@ -134,6 +145,193 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             hostingView.window?.makeKey()
         }
+    }
+
+    private func showStatusContextMenu() {
+        if popover.isShown {
+            popover.performClose(nil)
+        }
+
+        let menu = NSMenu(title: "MacPulse")
+        menu.delegate = self
+
+        let openItem = NSMenuItem(
+            title: "Abrir ventana de Detalle…",
+            action: #selector(openDetailOverviewFromMenu),
+            keyEquivalent: ""
+        )
+        openItem.target = self
+        menu.addItem(openItem)
+
+        menu.addItem(.separator())
+
+        let barSubmenuItem = NSMenuItem(title: "Mostrar en barra de menú", action: nil, keyEquivalent: "")
+        let barSubmenu = NSMenu(title: "Mostrar en barra de menú")
+        let toggles: [(String, Bool, Int)] = [
+            ("Velocidad de red (↓ / ↑)", appState.menuBarConfig.showNetwork, 0),
+            ("Uso de CPU (%)", appState.menuBarConfig.showCPU, 1),
+            ("Uso de GPU (%)", appState.menuBarConfig.showGPU, 2),
+            ("Memoria RAM (%)", appState.menuBarConfig.showMemory, 3),
+            ("Almacenamiento principal (%)", appState.menuBarConfig.showDisk, 4)
+        ]
+        for (title, isEnabled, tag) in toggles {
+            let item = NSMenuItem(title: title, action: #selector(toggleMenuBarMetric(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = tag
+            item.state = isEnabled ? .on : .off
+            barSubmenu.addItem(item)
+        }
+        barSubmenuItem.submenu = barSubmenu
+        menu.addItem(barSubmenuItem)
+
+        let resetNetItem = NSMenuItem(
+            title: "Reiniciar sesión de red",
+            action: #selector(resetNetworkSessionFromMenu),
+            keyEquivalent: ""
+        )
+        resetNetItem.target = self
+        menu.addItem(resetNetItem)
+
+        let updateItem = NSMenuItem(
+            title: "Buscar actualizaciones…",
+            action: #selector(checkForUpdatesFromMenu),
+            keyEquivalent: ""
+        )
+        updateItem.target = self
+        updateItem.isEnabled = !appState.updater.isBusy
+        menu.addItem(updateItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(
+            title: "Salir de MacPulse",
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: "q"
+        )
+        quitItem.target = NSApp
+        menu.addItem(quitItem)
+
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        if statusItem.menu === menu {
+            statusItem.menu = nil
+        }
+    }
+
+    @objc private func openDetailOverviewFromMenu() {
+        openDetailWindow(tab: .overview)
+    }
+
+    @objc private func toggleMenuBarMetric(_ sender: NSMenuItem) {
+        switch sender.tag {
+        case 0: appState.menuBarConfig.showNetwork.toggle()
+        case 1: appState.menuBarConfig.showCPU.toggle()
+        case 2: appState.menuBarConfig.showGPU.toggle()
+        case 3: appState.menuBarConfig.showMemory.toggle()
+        case 4: appState.menuBarConfig.showDisk.toggle()
+        default: break
+        }
+    }
+
+    @objc private func resetNetworkSessionFromMenu() {
+        appState.resetNetworkSession()
+    }
+
+    @objc private func checkForUpdatesFromMenu() {
+        appState.updater.checkForUpdates(userInitiated: true)
+    }
+
+    @objc private func refreshVolumesFromMenu() {
+        appState.refreshVolumesNow()
+    }
+
+    @objc private func selectTabFromMenu(_ sender: NSMenuItem) {
+        let tab: DetailTab
+        switch sender.tag {
+        case 1: tab = .overview
+        case 2: tab = .network
+        case 3: tab = .compute
+        case 4: tab = .memory
+        case 5: tab = .storage
+        case 6:
+            guard appState.tvRemote.isEnabled else { return }
+            tab = .tv
+        default:
+            return
+        }
+        openDetailWindow(tab: tab)
+    }
+
+    private func setupMainMenu() {
+        let mainMenu = NSMenu()
+
+        // Menú de aplicación
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "MacPulse")
+        appMenu.addItem(
+            withTitle: "Acerca de MacPulse", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        let checkUpdatesItem = NSMenuItem(title: "Buscar actualizaciones…", action: #selector(checkForUpdatesFromMenu), keyEquivalent: "")
+        checkUpdatesItem.target = self
+        appMenu.addItem(checkUpdatesItem)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Ocultar MacPulse", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "Salir de MacPulse", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // Menú de edición (soporte estándar en NSOpenPanel y campos de texto)
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edición")
+        editMenu.addItem(withTitle: "Deshacer", action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = editMenu.addItem(withTitle: "Rehacer", action: Selector(("redo:")), keyEquivalent: "Z")
+        redoItem.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cortar", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copiar", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Pegar", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Seleccionar todo", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        // Menú Ver (navegación rápida de pestañas Cmd+1..6 y refresco Cmd+R)
+        let viewMenuItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "Ver")
+        let tabBindings: [(DetailTab, String, Int)] = [
+            (.overview, "1", 1),
+            (.network, "2", 2),
+            (.compute, "3", 3),
+            (.memory, "4", 4),
+            (.storage, "5", 5),
+            (.tv, "6", 6)
+        ]
+        for (tab, key, tag) in tabBindings {
+            let item = NSMenuItem(title: tab.rawValue, action: #selector(selectTabFromMenu(_:)), keyEquivalent: key)
+            item.target = self
+            item.tag = tag
+            viewMenu.addItem(item)
+        }
+        viewMenu.addItem(.separator())
+        let refreshItem = NSMenuItem(title: "Actualizar volúmenes", action: #selector(refreshVolumesFromMenu), keyEquivalent: "r")
+        refreshItem.target = self
+        viewMenu.addItem(refreshItem)
+        viewMenuItem.submenu = viewMenu
+        mainMenu.addItem(viewMenuItem)
+
+        // Menú Ventana (Cmd+W / Cmd+M)
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Ventana")
+        windowMenu.addItem(withTitle: "Cerrar ventana", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "Minimizar", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = windowMenu
     }
 
     func popoverWillShow(_ notification: Notification) {
@@ -156,7 +354,7 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
                 window.deminiaturize(nil)
             }
             window.makeKeyAndOrderFront(nil)
-            NSApplication.shared.activate(ignoringOtherApps: true)
+            NSApplication.shared.activate()
             appState.isDetailWindowVisible = true
             return
         }
@@ -178,7 +376,7 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
         detailWindow = window
         window.makeKeyAndOrderFront(nil)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate()
         appState.isDetailWindowVisible = true
     }
 
@@ -253,6 +451,6 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
 
         updateWindow = window
         window.makeKeyAndOrderFront(nil)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate()
     }
 }

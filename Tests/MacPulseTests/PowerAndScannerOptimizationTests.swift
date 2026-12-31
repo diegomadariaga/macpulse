@@ -366,4 +366,62 @@ final class PowerAndScannerOptimizationTests: XCTestCase {
             XCTAssertEqual(state.networkDownloadHistory.count, 0, "Despertar no debe disparar un tick vencido en red")
         }
     }
+
+    func testDiskScannerDeduplicatesHardlinksAndSupportsLazyDrillDown() async throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+            .appendingPathComponent("macpulse-bug06-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        // 1. Hardlink: dos nombres apuntando al mismo inodo de 64 KB deben sumar 64 KB, no 128 KB
+        let hlDir = tempDir.appendingPathComponent("hardlinks", isDirectory: true)
+        try fm.createDirectory(at: hlDir, withIntermediateDirectories: true)
+        let original = hlDir.appendingPathComponent("original.bin")
+        let link = hlDir.appendingPathComponent("linked.bin")
+        try Data(repeating: 0x42, count: 64 * 1024).write(to: original)
+        try fm.linkItem(at: original, to: link)
+
+        // 2. Árbol profundo para probar lazy drill-down en profundidad 5
+        let deepDir = tempDir.appendingPathComponent("d1/d2/d3/d4/d5/d6", isDirectory: true)
+        try fm.createDirectory(at: deepDir, withIntermediateDirectories: true)
+        try Data(repeating: 0x55, count: 16 * 1024).write(to: deepDir.appendingPathComponent("leaf.bin"))
+
+        let scanner = DiskScanner()
+        let result = try await scanner.scan(rootURL: tempDir) { _ in }
+
+        guard let hlNode = result.root.children.first(where: { $0.name == "hardlinks" }) else {
+            XCTFail("Falta carpeta hardlinks")
+            return
+        }
+        XCTAssertLessThan(
+            hlNode.sizeBytes,
+            100 * 1024,
+            "Los hardlinks no deben contarse dos veces (sizeBytes=\(hlNode.sizeBytes))"
+        )
+        XCTAssertGreaterThanOrEqual(hlNode.sizeBytes, 64 * 1024)
+
+        guard let d1 = result.root.children.first(where: { $0.name == "d1" }),
+            let d2 = d1.children.first(where: { $0.name == "d2" }),
+            let d3 = d2.children.first(where: { $0.name == "d3" }),
+            let d4 = d3.children.first(where: { $0.name == "d4" }),
+            let d5 = d4.children.first(where: { $0.name == "d5" })
+        else {
+            XCTFail("Faltan nodos hasta profundidad 5")
+            return
+        }
+        XCTAssertTrue(d5.children.isEmpty)
+
+        let subResult = try await scanner.scan(rootURL: d5.url) { _ in }
+        var updatedRoot = result.root
+        XCTAssertTrue(updatedRoot.replaceSubtree(at: d5.url, with: subResult.root))
+
+        let refreshedD5 =
+            updatedRoot.children.first(where: { $0.name == "d1" })?
+            .children.first(where: { $0.name == "d2" })?
+            .children.first(where: { $0.name == "d3" })?
+            .children.first(where: { $0.name == "d4" })?
+            .children.first(where: { $0.name == "d5" })
+        XCTAssertEqual(refreshedD5?.children.first?.name, "d6")
+    }
 }

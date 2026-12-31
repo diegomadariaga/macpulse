@@ -332,6 +332,56 @@ final class UpdateTests: XCTestCase {
         XCTAssertTrue(ReleaseNotesParser.parse("   \n\n  ", releaseTag: "v1.4.1").isEmpty)
         XCTAssertTrue(ReleaseNotesParser.parse("## [1.4.1](https://example.com) (2026-12-18)", releaseTag: "v1.4.1").isEmpty)
     }
+
+    @MainActor
+    func testBackgroundCheckDoesNotPromptWhileUserInitiatedCheckDoes() async throws {
+        let releaseJSON = """
+            {
+              "tag_name": "v9.9.9",
+              "name": "MacPulse v9.9.9",
+              "body": "Prueba",
+              "html_url": "https://github.com/diegomadariaga/macpulse/releases/tag/v9.9.9",
+              "draft": false,
+              "assets": [
+                {
+                  "name": "MacPulse.zip",
+                  "browser_download_url": "https://example.test/MacPulse.zip"
+                }
+              ]
+            }
+            """
+        ChunkedDownloadStubProtocol.setPayload(Data(releaseJSON.utf8), contentType: "application/json")
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ChunkedDownloadStubProtocol.self]
+        let session = URLSession(configuration: config)
+        let service = UpdateService(session: session)
+
+        let suiteName = "macpulse.update.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let controller = UpdateController(service: service, defaults: defaults)
+        var promptCount = 0
+        controller.onPromptUserForUpdate = { _ in
+            promptCount += 1
+        }
+
+        controller.checkForUpdates(userInitiated: false)
+        for _ in 0..<40 {
+            if controller.availableRelease != nil && !controller.isBusy { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(controller.availableRelease?.tagName, "v9.9.9")
+        XCTAssertEqual(promptCount, 0, "Un chequeo automático en segundo plano no debe abrir el diálogo modal/ventana")
+
+        controller.checkForUpdates(userInitiated: true)
+        for _ in 0..<40 {
+            if promptCount > 0 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(promptCount, 1, "Un chequeo iniciado por el usuario sí debe invocar onPromptUserForUpdate")
+    }
 }
 
 private final class ProgressRecorder: @unchecked Sendable {
@@ -354,30 +404,37 @@ private final class ProgressRecorder: @unchecked Sendable {
 private final class ChunkedDownloadStubProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     private nonisolated(unsafe) static var stubPayload = Data()
+    private nonisolated(unsafe) static var stubContentType: String?
 
-    static func setPayload(_ data: Data) {
+    static func setPayload(_ data: Data, contentType: String? = nil) {
         lock.lock()
         stubPayload = data
+        stubContentType = contentType
         lock.unlock()
     }
 
-    private static func currentPayload() -> Data {
+    private static func currentPayload() -> (Data, String?) {
         lock.lock()
         defer { lock.unlock() }
-        return stubPayload
+        return (stubPayload, stubContentType)
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        let payload = Self.currentPayload()
-        guard let url = request.url,
+        let (payload, contentType) = Self.currentPayload()
+        guard let url = request.url else { return }
+        var headers: [String: String] = ["Content-Length": "\(payload.count)"]
+        if let contentType {
+            headers["Content-Type"] = contentType
+        }
+        guard
             let response = HTTPURLResponse(
                 url: url,
                 statusCode: 200,
                 httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Length": "\(payload.count)"]
+                headerFields: headers
             )
         else {
             return
