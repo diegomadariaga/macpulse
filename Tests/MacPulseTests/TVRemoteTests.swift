@@ -208,6 +208,116 @@ final class TVRemoteTests: XCTestCase {
         listener.cancel()
     }
 
+    @available(macOS, deprecated: 10.10)
+    func testEphemeralKeychainDisablesAutoLockAndRecoversWhenLockedOrDeleted() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("macpulse-tv-kc-settings-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = TVClientIdentityStore(directoryURL: tempDir)
+        let first = try store.loadOrCreateIdentity()
+
+        // 1. Auto-lock debe quedar desactivado (ni por tiempo ni al suspender)
+        var settings = SecKeychainSettings(
+            version: UInt32(SEC_KEYCHAIN_SETTINGS_VERS1),
+            lockOnSleep: true,
+            useLockInterval: true,
+            lockInterval: 0
+        )
+        XCTAssertEqual(SecKeychainCopySettings(first.ephemeralKeychainRef, &settings), errSecSuccess)
+        XCTAssertFalse(settings.lockOnSleep.boolValue)
+        XCTAssertEqual(settings.lockInterval, UInt32(Int32.max))
+
+        // 2. Si algo bloquea explícitamente el keychain efímero, loadOrCreateIdentity() debe desbloquearlo sin prompt
+        XCTAssertEqual(SecKeychainLock(first.ephemeralKeychainRef), errSecSuccess)
+        var lockedStatus: SecKeychainStatus = 0
+        XCTAssertEqual(SecKeychainGetStatus(first.ephemeralKeychainRef, &lockedStatus), errSecSuccess)
+        XCTAssertEqual(lockedStatus & UInt32(kSecUnlockStateStatus), 0)
+
+        let unlockedAgain = try store.loadOrCreateIdentity()
+        XCTAssertEqual(unlockedAgain.ephemeralKeychainPath, first.ephemeralKeychainPath)
+        var unlockedStatus: SecKeychainStatus = 0
+        XCTAssertEqual(SecKeychainGetStatus(unlockedAgain.ephemeralKeychainRef, &unlockedStatus), errSecSuccess)
+        XCTAssertNotEqual(unlockedStatus & UInt32(kSecUnlockStateStatus), 0)
+
+        // 3. Si el archivo efímero fue purgado de $TMPDIR, loadOrCreateIdentity() debe recrearlo limpiamente
+        let oldPath = unlockedAgain.ephemeralKeychainPath
+        try FileManager.default.removeItem(atPath: oldPath)
+        let recreated = try store.loadOrCreateIdentity()
+        XCTAssertNotEqual(recreated.ephemeralKeychainPath, oldPath)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recreated.ephemeralKeychainPath))
+        XCTAssertEqual(recreated.certificateDER, first.certificateDER)
+
+        // 4. La identidad recuperada debe completar un handshake mTLS real sin prompts
+        let queue = DispatchQueue(label: "com.macpulse.tests.mtls.recovered")
+        let serverTLS = NWProtocolTLS.Options()
+        sec_protocol_options_set_local_identity(serverTLS.securityProtocolOptions, recreated.secIdentity)
+        sec_protocol_options_set_peer_authentication_required(serverTLS.securityProtocolOptions, true)
+        sec_protocol_options_set_verify_block(serverTLS.securityProtocolOptions, { _, _, complete in complete(true) }, queue)
+
+        let listener = try NWListener(using: NWParameters(tls: serverTLS, tcp: NWProtocolTCP.Options()), on: .any)
+        let serverReady = expectation(description: "recovered server mTLS ready")
+        let clientReady = expectation(description: "recovered client mTLS ready")
+        let clientHolder = ConnectionHolder()
+
+        listener.newConnectionHandler = { conn in
+            conn.stateUpdateHandler = { state in
+                if case .ready = state { serverReady.fulfill() }
+            }
+            conn.start(queue: queue)
+        }
+        listener.stateUpdateHandler = { state in
+            if case .ready = state, let port = listener.port {
+                let clientTLS = NWProtocolTLS.Options()
+                sec_protocol_options_set_local_identity(clientTLS.securityProtocolOptions, recreated.secIdentity)
+                sec_protocol_options_set_verify_block(clientTLS.securityProtocolOptions, { _, _, complete in complete(true) }, queue)
+                let client = NWConnection(host: "127.0.0.1", port: port, using: NWParameters(tls: clientTLS, tcp: NWProtocolTCP.Options()))
+                clientHolder.set(client)
+                client.stateUpdateHandler = { cState in
+                    if case .ready = cState { clientReady.fulfill() }
+                }
+                client.start(queue: queue)
+            }
+        }
+
+        listener.start(queue: queue)
+        wait(for: [serverReady, clientReady], timeout: 5.0)
+        clientHolder.cancel()
+        listener.cancel()
+    }
+
+    func testCleanupOrphanedKeychainsRemovesDeadPIDsAndOldLegacyOnly() throws {
+        let baseDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("macpulse-tv-orphan-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: baseDir) }
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: baseDir, withIntermediateDirectories: true)
+
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        let ownDir = baseDir.appendingPathComponent("macpulse-tv-kc-\(currentPID)-own", isDirectory: true)
+        let deadDir = baseDir.appendingPathComponent("macpulse-tv-kc-999999-dead", isDirectory: true)
+        let oldLegacyDir = baseDir.appendingPathComponent("macpulse-tv-kc-OLDLEGACY", isDirectory: true)
+        let recentLegacyDir = baseDir.appendingPathComponent("macpulse-tv-kc-RECENTLEGACY", isDirectory: true)
+        let unrelatedDir = baseDir.appendingPathComponent("other-dir", isDirectory: true)
+
+        for dir in [ownDir, deadDir, oldLegacyDir, recentLegacyDir, unrelatedDir] {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        let now = Date()
+        try fm.setAttributes([.modificationDate: now.addingTimeInterval(-100_000)], ofItemAtPath: oldLegacyDir.path)
+        try fm.setAttributes([.modificationDate: now.addingTimeInterval(-60)], ofItemAtPath: recentLegacyDir.path)
+
+        TVClientIdentityStore.cleanupOrphanedKeychains(in: baseDir, legacyMaxAge: 86_400, now: now)
+
+        XCTAssertTrue(fm.fileExists(atPath: ownDir.path))
+        XCTAssertFalse(fm.fileExists(atPath: deadDir.path))
+        XCTAssertFalse(fm.fileExists(atPath: oldLegacyDir.path))
+        XCTAssertTrue(fm.fileExists(atPath: recentLegacyDir.path))
+        XCTAssertTrue(fm.fileExists(atPath: unrelatedDir.path))
+    }
+
     func testExistingIdentityLoadErrorDoesNotOverwriteCert() throws {
         let tempDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("macpulse-tv-id-corrupt-\(UUID().uuidString)", isDirectory: true)
@@ -574,6 +684,62 @@ final class TVRemoteTests: XCTestCase {
         XCTAssertEqual(resolvedIPv4?.port, 6466)
     }
 
+    func testGoogleCastDisplayNameAndMergeDeduplication() {
+        XCTAssertEqual(
+            TVDiscoveryService.parseGoogleCastDisplayName(
+                txtRecord: ["fn": "Nicolas", "md": "Smart TV Pro"],
+                fallbackServiceName: "Smart-TV-Pro-0aa6"
+            ),
+            "Nicolas"
+        )
+        XCTAssertEqual(
+            TVDiscoveryService.parseGoogleCastDisplayName(
+                txtRecord: ["fn": "  ", "md": "Smart TV Pro"],
+                fallbackServiceName: "Smart-TV-Pro-0aa6"
+            ),
+            "Smart TV Pro"
+        )
+        XCTAssertEqual(
+            TVDiscoveryService.parseGoogleCastDisplayName(
+                txtRecord: [:],
+                fallbackServiceName: "Smart-TV-Pro-0aa6"
+            ),
+            "Smart-TV-Pro-0aa6"
+        )
+
+        let primary = [
+            TVDiscoveredDevice(
+                serviceName: "Living Room TV",
+                displayName: "Living Room TV",
+                host: "192.168.3.10",
+                port: 6466
+            )
+        ]
+        let verifiedCast = [
+            TVDiscoveredDevice(
+                serviceName: "Living-Room-Cast-1234",
+                displayName: "Living Room",
+                host: "192.168.3.10",
+                port: 6466
+            ),
+            TVDiscoveredDevice(
+                serviceName: "Smart-TV-Pro-0aa6",
+                displayName: "Nicolas",
+                host: "192.168.3.36",
+                port: 6466
+            )
+        ]
+
+        let merged = TVDiscoveryService.mergeDiscoveredDevices(
+            primary: primary,
+            verifiedCast: verifiedCast
+        )
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged.map(\.displayName), ["Living Room TV", "Nicolas"])
+        XCTAssertEqual(merged.last?.host, "192.168.3.36")
+        XCTAssertEqual(merged.last?.port, 6466)
+    }
+
     func testComputePairingSecretMatchesSHA256Vector() throws {
         let cMod = Data([0xAA, 0xBB])
         let cExp = Data([0x01, 0x00, 0x01])
@@ -631,20 +797,25 @@ final class TVRemoteTests: XCTestCase {
         }
     }
 
-    // MARK: - Opt-in, persistencia y grace period
+    // MARK: - Default activado, persistencia y grace period
 
     @MainActor
-    func testOptInDefaultsOffAndMakesNoConnections() {
+    func testEnabledByDefaultAndMakesNoConnectionsWithoutDevices() {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
         let controller = TVRemoteController(defaults: defaults, gracePeriodSeconds: 0.1)
         defer { controller.stop() }
 
-        XCTAssertFalse(controller.isEnabled)
+        XCTAssertTrue(controller.isEnabled)
         controller.setExpandedUIActive(true)
         XCTAssertFalse(controller.isSessionOpen)
         XCTAssertEqual(controller.connectionState, .disconnected)
+
+        controller.isEnabled = false
+        let reloaded = TVRemoteController(defaults: defaults, gracePeriodSeconds: 0.1)
+        defer { reloaded.stop() }
+        XCTAssertFalse(reloaded.isEnabled)
     }
 
     @MainActor

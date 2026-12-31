@@ -138,7 +138,7 @@ private struct TVRemoteSettingsSection: View {
             Text(
                 tvRemote.isEnabled
                     ? "Muestra la tarjeta de mando en el popover y la pestaña TV en Detalle. Se conecta solo al abrir la interfaz."
-                    : "Desactivado por defecto: cero tráfico de red y sin consumo en reposo."
+                    : "Desactivado: cero tráfico de red y sin consumo en reposo."
             )
             .font(.caption2)
             .foregroundStyle(.tertiary)

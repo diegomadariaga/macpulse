@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Network
 import Security
@@ -10,10 +11,25 @@ public final class TVClientIdentityStore: @unchecked Sendable {
     fileprivate final class EphemeralKeychainHandle: @unchecked Sendable {
         let keychain: SecKeychain
         let tempDirectory: URL
+        let keychainPath: String
+        let password: String
 
-        init(keychain: SecKeychain, tempDirectory: URL) {
+        init(keychain: SecKeychain, tempDirectory: URL, keychainPath: String, password: String) {
             self.keychain = keychain
             self.tempDirectory = tempDirectory
+            self.keychainPath = keychainPath
+            self.password = password
+        }
+
+        func ensureUnlocked() -> Bool {
+            guard FileManager.default.fileExists(atPath: keychainPath) else {
+                return false
+            }
+            let unlockStatus = TVClientIdentityStore.unlockTemporaryKeychain(keychain, password: password)
+            guard unlockStatus == errSecSuccess else {
+                return false
+            }
+            return TVClientIdentityStore.isTemporaryKeychainUnlocked(keychain)
         }
 
         deinit {
@@ -42,7 +58,23 @@ public final class TVClientIdentityStore: @unchecked Sendable {
             self.rsaExponent = rsaExponent
             self.keychainHandle = keychainHandle
         }
+
+        fileprivate func ensureKeychainReady() -> Bool {
+            keychainHandle.ensureUnlocked()
+        }
+
+        internal var ephemeralKeychainPath: String {
+            keychainHandle.keychainPath
+        }
+
+        internal var ephemeralKeychainRef: SecKeychain {
+            keychainHandle.keychain
+        }
     }
+
+    private static let orphanCleanupOnce: Void = {
+        cleanupOrphanedKeychains()
+    }()
 
     private let lock = NSLock()
     private let directoryURL: URL
@@ -70,7 +102,12 @@ public final class TVClientIdentityStore: @unchecked Sendable {
         defer { lock.unlock() }
 
         if let cachedIdentity {
-            return cachedIdentity
+            if cachedIdentity.ensureKeychainReady() {
+                return cachedIdentity
+            }
+            // Si el keychain efímero fue bloqueado sin poder desbloquearse o purgado de $TMPDIR,
+            // descartar la referencia cacheada y recrearlo limpiamente desde disco.
+            self.cachedIdentity = nil
         }
 
         let fm = FileManager.default
@@ -315,8 +352,13 @@ public final class TVClientIdentityStore: @unchecked Sendable {
         certificate: SecCertificate,
         privateKeyDER: Data
     ) throws -> (sec_identity_t, EphemeralKeychainHandle) {
+        cleanupOrphanedKeychainsIfNeeded()
+
         let tempDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("macpulse-tv-kc-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent(
+                "macpulse-tv-kc-\(ProcessInfo.processInfo.processIdentifier)-\(UUID().uuidString)",
+                isDirectory: true
+            )
         let kcPath = tempDir.appendingPathComponent("ephemeral.keychain-db").path
         let fm = FileManager.default
         try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -340,6 +382,13 @@ public final class TVClientIdentityStore: @unchecked Sendable {
             throw TVRemoteError.identityCreationFailed("No se pudo crear keychain temporal (\(createStatus))")
         }
         createdKeychain = keychain
+
+        // Evitar el auto-bloqueo por defecto de macOS (5 min de inactividad / suspensión)
+        // que dispararía el diálogo del sistema pidiendo contraseña para "ephemeral".
+        let settingsStatus = disableAutoLock(for: keychain)
+        guard settingsStatus == errSecSuccess else {
+            throw TVRemoteError.identityCreationFailed("SecKeychainSetSettings falló (\(settingsStatus))")
+        }
 
         // Importar llave privada RSA PKCS#1 en el keychain efímero
         var importFormat = SecExternalFormat.formatOpenSSL
@@ -382,7 +431,55 @@ public final class TVClientIdentityStore: @unchecked Sendable {
         }
 
         shouldCleanup = false
-        return (secId, EphemeralKeychainHandle(keychain: keychain, tempDirectory: tempDir))
+        return (
+            secId,
+            EphemeralKeychainHandle(
+                keychain: keychain,
+                tempDirectory: tempDir,
+                keychainPath: kcPath,
+                password: password
+            )
+        )
+    }
+
+    private static func cleanupOrphanedKeychainsIfNeeded() {
+        _ = orphanCleanupOnce
+    }
+
+    internal static func cleanupOrphanedKeychains(
+        in baseDirectory: URL = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true),
+        legacyMaxAge: TimeInterval = 86_400,
+        now: Date = Date()
+    ) {
+        let fm = FileManager.default
+        guard
+            let entries = try? fm.contentsOfDirectory(
+                at: baseDirectory,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: [.skipsSubdirectoryDescendants]
+            )
+        else {
+            return
+        }
+
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        let prefix = "macpulse-tv-kc-"
+
+        for url in entries where url.lastPathComponent.hasPrefix(prefix) {
+            let suffix = String(url.lastPathComponent.dropFirst(prefix.count))
+            let parts = suffix.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+            if parts.count == 2, let pid = pid_t(parts[0]), pid > 0 {
+                if pid == currentPID { continue }
+                if kill(pid, 0) == -1 && errno == ESRCH {
+                    try? fm.removeItem(at: url)
+                }
+            } else if let values = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
+                let modified = values.contentModificationDate,
+                now.timeIntervalSince(modified) > legacyMaxAge
+            {
+                try? fm.removeItem(at: url)
+            }
+        }
     }
 
     @available(macOS, deprecated: 10.10)
@@ -394,6 +491,33 @@ public final class TVClientIdentityStore: @unchecked Sendable {
         password.withCString { cPass in
             SecKeychainCreate(path, UInt32(strlen(cPass)), cPass, false, nil, &outKeychain)
         }
+    }
+
+    @available(macOS, deprecated: 10.10)
+    private static func disableAutoLock(for keychain: SecKeychain) -> OSStatus {
+        var settings = SecKeychainSettings(
+            version: UInt32(SEC_KEYCHAIN_SETTINGS_VERS1),
+            lockOnSleep: false,
+            useLockInterval: false,
+            lockInterval: UInt32(Int32.max)
+        )
+        return SecKeychainSetSettings(keychain, &settings)
+    }
+
+    @available(macOS, deprecated: 10.10)
+    private static func unlockTemporaryKeychain(_ keychain: SecKeychain, password: String) -> OSStatus {
+        password.withCString { cPass in
+            SecKeychainUnlock(keychain, UInt32(strlen(cPass)), cPass, true)
+        }
+    }
+
+    @available(macOS, deprecated: 10.10)
+    private static func isTemporaryKeychainUnlocked(_ keychain: SecKeychain) -> Bool {
+        var status: SecKeychainStatus = 0
+        guard SecKeychainGetStatus(keychain, &status) == errSecSuccess else {
+            return false
+        }
+        return (status & UInt32(kSecUnlockStateStatus)) != 0
     }
 
     @available(macOS, deprecated: 10.10)
