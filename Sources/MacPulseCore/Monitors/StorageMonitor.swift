@@ -16,6 +16,14 @@ public final class StorageMonitor: @unchecked Sendable {
     ]
     private static let fullVolumeKeySet = Set(fullVolumeKeys)
 
+    private static let rootMetaKeys: [URLResourceKey] = [
+        .volumeNameKey,
+        .volumeAvailableCapacityKey,
+        .volumeAvailableCapacityForImportantUsageKey
+    ]
+    private static let rootMetaKeySet = Set(rootMetaKeys)
+    private static let lightweightPurgeableTTL: CFAbsoluteTime = 300.0
+
     private let lock = NSLock()
     private var previousReadBytes: UInt64?
     private var previousWriteBytes: UInt64?
@@ -23,6 +31,9 @@ public final class StorageMonitor: @unchecked Sendable {
     private var cachedVolumes: [VolumeSnapshot] = []
     private var lastVolumeRefreshTime: CFAbsoluteTime = 0
     private var cachedHasPurgeableData: Bool = false
+    private var cachedRootName: String?
+    private var cachedRootPurgeableBytes: UInt64 = 0
+    private var lastPurgeableRefreshTime: CFAbsoluteTime = 0
     private var cachedBlockDrivers: [io_service_t] = []
     private var blockDriversNeedRefresh: Bool = true
 
@@ -60,10 +71,26 @@ public final class StorageMonitor: @unchecked Sendable {
             if includePurgeable {
                 cachedVolumes = Self.fetchMountedVolumes()
                 cachedHasPurgeableData = true
-            } else if let rootSnap = Self.fetchRootVolumeLightweight() {
-                // Evitar invocar CacheDelete XPC cuando solo está activa la barra de menú
-                cachedVolumes = [rootSnap]
-                cachedHasPurgeableData = false
+                if let root = cachedVolumes.first(where: { $0.isRoot }) {
+                    cachedRootName = root.name
+                    cachedRootPurgeableBytes = root.purgeableBytes
+                    lastPurgeableRefreshTime = now
+                }
+            } else {
+                if cachedRootName == nil || (now - lastPurgeableRefreshTime) >= Self.lightweightPurgeableTTL {
+                    if let meta = Self.fetchRootPurgeableAndName() {
+                        cachedRootName = meta.name ?? cachedRootName
+                        cachedRootPurgeableBytes = meta.purgeableBytes
+                        lastPurgeableRefreshTime = now
+                    }
+                }
+                if let rootSnap = Self.fetchRootVolumeLightweight(
+                    name: cachedRootName ?? "Macintosh HD",
+                    cachedPurgeableBytes: cachedRootPurgeableBytes
+                ) {
+                    cachedVolumes = [rootSnap]
+                    cachedHasPurgeableData = false
+                }
             }
             lastVolumeRefreshTime = now
         }
@@ -80,9 +107,15 @@ public final class StorageMonitor: @unchecked Sendable {
     public func sampleVolumesOnly() -> [VolumeSnapshot] {
         lock.lock()
         defer { lock.unlock() }
+        let now = CFAbsoluteTimeGetCurrent()
         cachedVolumes = Self.fetchMountedVolumes()
         cachedHasPurgeableData = true
-        lastVolumeRefreshTime = CFAbsoluteTimeGetCurrent()
+        lastVolumeRefreshTime = now
+        if let root = cachedVolumes.first(where: { $0.isRoot }) {
+            cachedRootName = root.name
+            cachedRootPurgeableBytes = root.purgeableBytes
+            lastPurgeableRefreshTime = now
+        }
         return cachedVolumes
     }
 
@@ -178,22 +211,41 @@ public final class StorageMonitor: @unchecked Sendable {
         return (totalRead, totalWrite, hadFailure)
     }
 
-    /// Lectura ultra ligera del volumen raíz mediante statfs (sin disparar CacheDelete XPC).
-    private static func fetchRootVolumeLightweight() -> VolumeSnapshot? {
+    private static func fetchRootPurgeableAndName() -> (name: String?, purgeableBytes: UInt64)? {
+        let rootURL = URL(fileURLWithPath: "/")
+        guard let values = try? rootURL.resourceValues(forKeys: rootMetaKeySet) else {
+            return nil
+        }
+        let strictFree = UInt64(max(0, values.volumeAvailableCapacity ?? 0))
+        let importantAvail: UInt64
+        if let important = values.volumeAvailableCapacityForImportantUsage, important >= 0 {
+            importantAvail = UInt64(important)
+        } else {
+            importantAvail = strictFree
+        }
+        let purgeable = importantAvail > strictFree ? (importantAvail - strictFree) : 0
+        return (name: values.volumeName, purgeableBytes: purgeable)
+    }
+
+    /// Lectura ligera del volumen raíz mediante statfs ajustada con el último espacio purgable y nombre real cacheados.
+    private static func fetchRootVolumeLightweight(name: String, cachedPurgeableBytes: UInt64) -> VolumeSnapshot? {
         var fs = statfs()
         guard statfs("/", &fs) == 0 else { return nil }
         let blockSize = UInt64(fs.f_bsize)
         let totalBytes = UInt64(fs.f_blocks) * blockSize
         guard totalBytes > 0 else { return nil }
-        let availBytes = UInt64(fs.f_bavail) * blockSize
-        let usedBytes = totalBytes > availBytes ? (totalBytes - availBytes) : 0
+        let strictFree = UInt64(fs.f_bavail) * blockSize
+        let maxPurgeable = totalBytes > strictFree ? (totalBytes - strictFree) : 0
+        let effectivePurgeable = min(cachedPurgeableBytes, maxPurgeable)
+        let importantAvail = min(totalBytes, strictFree &+ effectivePurgeable)
+        let usedBytes = totalBytes > importantAvail ? (totalBytes - importantAvail) : 0
         return VolumeSnapshot(
-            name: "Macintosh HD",
+            name: name,
             mountPath: "/",
             totalBytes: totalBytes,
-            availableBytes: availBytes,
-            strictFreeBytes: availBytes,
-            purgeableBytes: 0,
+            availableBytes: importantAvail,
+            strictFreeBytes: strictFree,
+            purgeableBytes: effectivePurgeable,
             usedBytes: usedBytes,
             isInternal: true,
             isRemovable: false,

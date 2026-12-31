@@ -465,6 +465,7 @@ public final class AppState {
 
     // MARK: - Escáner de carpetas grandes
     public var isScanning: Bool = false
+    public var drillingDownURL: URL?
     public var scanProgress: DiskScanProgress?
     public var scanResult: DiskScanResult?
     public var scanError: String?
@@ -489,6 +490,7 @@ public final class AppState {
     private let samplingQueue = DispatchQueue(label: "com.macpulse.sampler", qos: .utility)
     private let coordinator = SamplerCoordinator()
     private var scanTask: Task<Void, Never>?
+    private var drillDownTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var workspaceObservers: [NSObjectProtocol] = []
     @ObservationIgnored private let workspaceNotificationCenter = NSWorkspace.shared.notificationCenter
 
@@ -705,6 +707,7 @@ public final class AppState {
     }
 
     public func start() {
+        observeWorkspaceEvents()
         syncSamplingPlan()
         // Primera lectura rápida inicial para poblar la barra de menú inmediatamente
         triggerImmediateSample(forceVolumeRefresh: false)
@@ -795,6 +798,10 @@ public final class AppState {
         coordinator.stop()
         scanTask?.cancel()
         scanTask = nil
+        drillDownTask?.cancel()
+        drillDownTask = nil
+        drillingDownURL = nil
+        removeWorkspaceObservers()
     }
 
     public func resetNetworkSession() {
@@ -832,6 +839,9 @@ public final class AppState {
 
     public func startDiskScan(at url: URL) {
         scanTask?.cancel()
+        drillDownTask?.cancel()
+        drillDownTask = nil
+        drillingDownURL = nil
         isScanning = true
         scanError = nil
         scanProgress = DiskScanProgress(
@@ -875,8 +885,46 @@ public final class AppState {
     public func cancelDiskScan() {
         scanTask?.cancel()
         scanTask = nil
+        drillDownTask?.cancel()
+        drillDownTask = nil
+        drillingDownURL = nil
         isScanning = false
         scanProgress = nil
+    }
+
+    public func drillDownScannedDirectory(at url: URL) {
+        drillDownTask?.cancel()
+        drillingDownURL = url
+        let scanner = diskScanner
+        drillDownTask = Task { [weak self] in
+            do {
+                let subResult = try await scanner.scan(rootURL: url) { _ in }
+                await MainActor.run { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    if var currentResult = self.scanResult {
+                        var updatedRoot = currentResult.root
+                        if updatedRoot.replaceSubtree(at: url, with: subResult.root) {
+                            currentResult = DiskScanResult(
+                                root: updatedRoot,
+                                scannedItems: currentResult.scannedItems,
+                                skippedProtectedCount: currentResult.skippedProtectedCount,
+                                durationSeconds: currentResult.durationSeconds
+                            )
+                            self.scanResult = currentResult
+                        }
+                    }
+                    if self.drillingDownURL == url {
+                        self.drillingDownURL = nil
+                    }
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    if self?.drillingDownURL == url {
+                        self?.drillingDownURL = nil
+                    }
+                }
+            }
+        }
     }
 
     public func trashScannedNode(_ node: DiskNode) throws {
@@ -1337,6 +1385,7 @@ public final class AppState {
     // MARK: - Observadores de workspace (volúmenes, energía y sesión) y persistencia
 
     private func observeWorkspaceEvents() {
+        guard workspaceObservers.isEmpty else { return }
         let center = workspaceNotificationCenter
 
         let mountObs = center.addObserver(
@@ -1382,6 +1431,14 @@ public final class AppState {
             observers.append(token)
         }
         workspaceObservers = observers
+    }
+
+    private func removeWorkspaceObservers() {
+        guard !workspaceObservers.isEmpty else { return }
+        for observer in workspaceObservers {
+            workspaceNotificationCenter.removeObserver(observer)
+        }
+        workspaceObservers.removeAll()
     }
 
     private static func loadNetworkSpeedUnit() -> NetworkSpeedUnit {

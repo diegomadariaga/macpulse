@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import IOKit
 
 public final class CPUMonitor: @unchecked Sendable {
     private struct CoreTicks {
@@ -20,6 +21,7 @@ public final class CPUMonitor: @unchecked Sendable {
     private var lastSampleTime: ContinuousClock.Instant?
     private var lastMetrics: CPUMetrics?
     private var lastMetricsIncludesPerCore = false
+    private let logicalCoreKinds: [Int: CoreKind]
     public let performanceCoreCount: Int
     public let efficiencyCoreCount: Int
 
@@ -28,6 +30,7 @@ public final class CPUMonitor: @unchecked Sendable {
         self.minimumSampleInterval = max(0, minimumSampleInterval)
         self.performanceCoreCount = Self.sysctlInt("hw.perflevel0.logicalcpu") ?? 0
         self.efficiencyCoreCount = Self.sysctlInt("hw.perflevel1.logicalcpu") ?? 0
+        self.logicalCoreKinds = Self.discoverCoreKindsFromDeviceTree()
     }
 
     deinit {
@@ -202,13 +205,101 @@ public final class CPUMonitor: @unchecked Sendable {
     }
 
     private func coreKind(for index: Int, total: Int) -> CoreKind {
+        Self.resolveCoreKind(
+            index: index,
+            total: total,
+            deviceTreeKinds: logicalCoreKinds,
+            performanceCoreCount: performanceCoreCount,
+            efficiencyCoreCount: efficiencyCoreCount
+        )
+    }
+
+    static func resolveCoreKind(
+        index: Int,
+        total: Int,
+        deviceTreeKinds: [Int: CoreKind],
+        performanceCoreCount: Int,
+        efficiencyCoreCount: Int
+    ) -> CoreKind {
+        if let kind = deviceTreeKinds[index] {
+            return kind
+        }
         guard performanceCoreCount > 0, efficiencyCoreCount > 0,
             performanceCoreCount + efficiencyCoreCount == total
         else {
             return .standard
         }
-        // En Apple Silicon, los primeros índices lógicos corresponden a E-cores y los siguientes a P-cores.
+        // Fallback: en Apple Silicon de un solo die, los primeros índices lógicos corresponden a E-cores y los siguientes a P-cores.
         return index < efficiencyCoreCount ? .efficiency : .performance
+    }
+
+    private static func discoverCoreKindsFromDeviceTree() -> [Int: CoreKind] {
+        let cpusEntry = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/cpus")
+        guard cpusEntry != 0 else { return [:] }
+        defer { IOObjectRelease(cpusEntry) }
+
+        var iterator: io_iterator_t = 0
+        guard IORegistryEntryGetChildIterator(cpusEntry, kIODeviceTreePlane, &iterator) == KERN_SUCCESS else {
+            return [:]
+        }
+        defer { IOObjectRelease(iterator) }
+
+        var map: [Int: CoreKind] = [:]
+        while true {
+            let child = IOIteratorNext(iterator)
+            if child == 0 { break }
+            defer { IOObjectRelease(child) }
+
+            guard
+                let clusterRef = IORegistryEntryCreateCFProperty(child, "cluster-type" as CFString, kCFAllocatorDefault, 0)
+            else {
+                continue
+            }
+            let clusterRaw = clusterRef.takeRetainedValue()
+            let clusterStr: String?
+            if let data = clusterRaw as? Data {
+                let end = data.firstIndex(of: 0) ?? data.endIndex
+                clusterStr = String(data: data[..<end], encoding: .utf8)
+            } else if let str = clusterRaw as? String {
+                clusterStr = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                clusterStr = nil
+            }
+
+            let kind: CoreKind
+            switch clusterStr?.uppercased() {
+            case "E":
+                kind = .efficiency
+            case "P", "S":
+                kind = .performance
+            default:
+                continue
+            }
+
+            let logicalID =
+                readUInt32Property(from: child, key: "logical-cpu-id")
+                ?? readUInt32Property(from: child, key: "cpu-id")
+            if let logicalID {
+                map[Int(logicalID)] = kind
+            }
+        }
+        return map
+    }
+
+    private static func readUInt32Property(from entry: io_registry_entry_t, key: String) -> UInt32? {
+        guard let ref = IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0) else {
+            return nil
+        }
+        let value = ref.takeRetainedValue()
+        if let number = value as? NSNumber {
+            return number.uint32Value
+        }
+        if let data = value as? Data, data.count >= 4 {
+            return data.withUnsafeBytes { raw in
+                raw.loadUnaligned(as: UInt32.self).littleEndian
+            }
+        }
+        return nil
     }
 
     private static func sysctlInt(_ name: String) -> Int? {

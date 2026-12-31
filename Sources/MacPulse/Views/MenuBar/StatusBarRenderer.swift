@@ -12,8 +12,17 @@ enum StatusBarRenderer {
     private static let height: CGFloat = 22
     private static let horizontalPadding: CGFloat = 1
     private static let columnSpacing: CGFloat = 5
-    private static let networkColumnWidth: CGFloat = 60
-    private static let metricColumnWidth: CGFloat = 28
+    private static let arrowWidth: CGFloat = 8
+    private static let networkColumnWidth: CGFloat = {
+        let samples: [NSString] = ["99.9 MB/s", "999 KB/s", "9.99 GB/s", "99.9 Mbps", "999 Kbps", "9.99 Gbps"]
+        let maxSpeedW = samples.map { $0.size(withAttributes: speedAttrs).width }.max() ?? 50
+        return max(60, ceil(arrowWidth + 2 + maxSpeedW))
+    }()
+    private static let metricColumnWidth: CGFloat = {
+        let valueW = ("100%" as NSString).size(withAttributes: valueAttrs).width
+        let labelW = ("SSD" as NSString).size(withAttributes: labelAttrs).width
+        return max(31, ceil(max(valueW, labelW)) + 3)
+    }()
 
     // Pre-construir fuentes, estilos y diccionarios de atributos una sola vez
     private static let speedFont = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .semibold)
@@ -202,20 +211,20 @@ enum StatusBarRenderer {
             switch column.kind {
             case let .network(down, up):
                 downArrow.draw(
-                    in: NSRect(x: x, y: 11.0, width: 8, height: 10),
+                    in: NSRect(x: x, y: 11.0, width: arrowWidth, height: 10.5),
                     withAttributes: arrowAttrs
                 )
                 (down as NSString).draw(
-                    in: NSRect(x: x + 7, y: 11.0, width: column.width - 7, height: 10),
+                    in: NSRect(x: x + arrowWidth, y: 11.0, width: column.width - arrowWidth, height: 10.5),
                     withAttributes: speedAttrs
                 )
 
                 upArrow.draw(
-                    in: NSRect(x: x, y: 1.0, width: 8, height: 10),
+                    in: NSRect(x: x, y: 0.75, width: arrowWidth, height: 10.5),
                     withAttributes: arrowAttrs
                 )
                 (up as NSString).draw(
-                    in: NSRect(x: x + 7, y: 1.0, width: column.width - 7, height: 10),
+                    in: NSRect(x: x + arrowWidth, y: 0.75, width: column.width - arrowWidth, height: 10.5),
                     withAttributes: speedAttrs
                 )
 

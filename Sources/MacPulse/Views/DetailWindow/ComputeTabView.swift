@@ -56,14 +56,44 @@ private struct CPUCoreGridCard: View {
 
             if !appState.cpu.cores.isEmpty {
                 Divider().padding(.vertical, 2)
-                Text("Uso por núcleo")
+                let performanceCores = appState.cpu.cores.filter { $0.kind == .performance }
+                let efficiencyCores = appState.cpu.cores.filter { $0.kind == .efficiency }
+
+                if !performanceCores.isEmpty && !efficiencyCores.isEmpty {
+                    clusterSection(title: "Clúster de Rendimiento (P)", cores: performanceCores, prefix: "P")
+                    clusterSection(title: "Clúster de Eficiencia (E)", cores: efficiencyCores, prefix: "E")
+                } else {
+                    Text("Uso por núcleo")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    LazyVGrid(columns: coreColumns, spacing: 8) {
+                        ForEach(Array(appState.cpu.cores.enumerated()), id: \.element.id) { index, core in
+                            CPUCoreTile(label: "\(core.kind.rawValue) \(index + 1)", core: core)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func clusterSection(title: String, cores: [CPUCoreUsage], prefix: String) -> some View {
+        let average = cores.isEmpty ? 0 : cores.reduce(0.0) { $0 + $1.usage } / Double(cores.count)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+                Spacer()
+                Text("Media \(Formatting.percent(average, decimals: 1))")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
 
-                LazyVGrid(columns: coreColumns, spacing: 8) {
-                    ForEach(appState.cpu.cores) { core in
-                        CPUCoreTile(core: core)
-                    }
+            LazyVGrid(columns: coreColumns, spacing: 8) {
+                ForEach(Array(cores.enumerated()), id: \.element.id) { index, core in
+                    CPUCoreTile(label: "\(prefix)\(index + 1)", core: core)
                 }
             }
         }
@@ -123,7 +153,7 @@ private struct TopProcessesCard: View {
             title: "Top procesos por CPU",
             systemImage: "list.number",
             accent: .indigo,
-            trailingText: "Solo lectura"
+            trailingText: "Procesos del usuario"
         ) {
             if appState.topCPUProcesses.isEmpty {
                 Text("Recopilando procesos...")
@@ -162,6 +192,7 @@ private struct TopProcessesCard: View {
                         .font(.system(size: 12))
                         .monospacedDigit()
                         .padding(.vertical, 2)
+                        .help(proc.path ?? proc.name)
                     }
                 }
             }
@@ -170,12 +201,13 @@ private struct TopProcessesCard: View {
 }
 
 private struct CPUCoreTile: View, Equatable {
+    let label: String
     let core: CPUCoreUsage
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("\(core.kind.rawValue) \(core.id + 1)")
+                Text(label)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
                 Spacer()

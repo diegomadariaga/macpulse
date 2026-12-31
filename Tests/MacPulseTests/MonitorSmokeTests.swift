@@ -90,4 +90,91 @@ final class MonitorSmokeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(freed ?? 0, 128 * 1024)
         XCTAssertFalse(mutableRoot.children.contains(where: { $0.name == "big-folder" }))
     }
+
+    func testProcessMonitorPopulatesFullPathsAndNames() {
+        let monitor = ProcessMonitor()
+        _ = monitor.sample(topCount: 8)
+        Thread.sleep(forTimeInterval: 0.15)
+        let (_, topMem) = monitor.sample(topCount: 8)
+        XCTAssertFalse(topMem.isEmpty)
+        XCTAssertTrue(topMem.contains(where: { $0.path != nil }), "Al menos un proceso debe reportar su ruta completa")
+        XCTAssertTrue(topMem.allSatisfy { !$0.name.isEmpty })
+    }
+
+    func testStorageMonitorLightweightKeepsConsistentNameAndUsage() {
+        let monitor = StorageMonitor()
+        let full = monitor.sample(forceVolumeRefresh: true, includeDiskIO: false, includePurgeable: true)
+        guard let fullRoot = full.rootVolume else {
+            XCTFail("Falta volumen raíz en lectura completa")
+            return
+        }
+
+        let light = monitor.sample(forceVolumeRefresh: true, includeDiskIO: false, includePurgeable: false)
+        guard let lightRoot = light.rootVolume else {
+            XCTFail("Falta volumen raíz en lectura ligera")
+            return
+        }
+
+        XCTAssertEqual(lightRoot.name, fullRoot.name)
+        XCTAssertEqual(lightRoot.usagePercent, fullRoot.usagePercent, accuracy: 1.0)
+    }
+
+    func testNetworkMonitorCounterDeltaAndIPv6Classification() {
+        XCTAssertEqual(NetworkMonitor.counterDelta(current: 500, previous: 200), 300)
+        XCTAssertEqual(NetworkMonitor.counterDelta(current: 100, previous: 200), 0)
+        let largePrev: UInt64 = UInt64(UInt32.max) + 100
+        let largeCurr: UInt64 = largePrev + 1_000_000_000
+        XCTAssertEqual(NetworkMonitor.counterDelta(current: largeCurr, previous: largePrev), 1_000_000_000)
+
+        var linkLocal = in6_addr()
+        _ = "fe80::1".withCString { inet_pton(AF_INET6, $0, &linkLocal) }
+        XCTAssertTrue(NetworkMonitor.isIPv6LinkLocal(linkLocal))
+
+        var global = in6_addr()
+        _ = "2606:4700:4700::1111".withCString { inet_pton(AF_INET6, $0, &global) }
+        XCTAssertFalse(NetworkMonitor.isIPv6LinkLocal(global))
+
+        let monitor = NetworkMonitor()
+        let noDetails = monitor.sample(includeDetails: false)
+        XCTAssertGreaterThanOrEqual(noDetails.downloadBytesPerSec, 0)
+        Thread.sleep(forTimeInterval: 0.3)
+        let withDetails = monitor.sample(includeDetails: true)
+        XCTAssertGreaterThanOrEqual(withDetails.uploadBytesPerSec, 0)
+    }
+
+    func testCPUMonitorResolvesUltraInterleavedClusters() {
+        // Layout típico Apple Silicon Ultra (2 dies): E0..E3, P0..P7, E4..E7, P8..P15
+        var deviceTree: [Int: CoreKind] = [:]
+        for i in 0..<4 { deviceTree[i] = .efficiency }
+        for i in 4..<12 { deviceTree[i] = .performance }
+        for i in 12..<16 { deviceTree[i] = .efficiency }
+        for i in 16..<24 { deviceTree[i] = .performance }
+
+        XCTAssertEqual(
+            CPUMonitor.resolveCoreKind(index: 0, total: 24, deviceTreeKinds: deviceTree, performanceCoreCount: 16, efficiencyCoreCount: 8),
+            .efficiency
+        )
+        XCTAssertEqual(
+            CPUMonitor.resolveCoreKind(index: 5, total: 24, deviceTreeKinds: deviceTree, performanceCoreCount: 16, efficiencyCoreCount: 8),
+            .performance
+        )
+        XCTAssertEqual(
+            CPUMonitor.resolveCoreKind(index: 13, total: 24, deviceTreeKinds: deviceTree, performanceCoreCount: 16, efficiencyCoreCount: 8),
+            .efficiency
+        )
+        XCTAssertEqual(
+            CPUMonitor.resolveCoreKind(index: 20, total: 24, deviceTreeKinds: deviceTree, performanceCoreCount: 16, efficiencyCoreCount: 8),
+            .performance
+        )
+
+        // Fallback heurístico si IODeviceTree no entrega entradas
+        XCTAssertEqual(
+            CPUMonitor.resolveCoreKind(index: 3, total: 12, deviceTreeKinds: [:], performanceCoreCount: 8, efficiencyCoreCount: 4),
+            .efficiency
+        )
+        XCTAssertEqual(
+            CPUMonitor.resolveCoreKind(index: 4, total: 12, deviceTreeKinds: [:], performanceCoreCount: 8, efficiencyCoreCount: 4),
+            .performance
+        )
+    }
 }

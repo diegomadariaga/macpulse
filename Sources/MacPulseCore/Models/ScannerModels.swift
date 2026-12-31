@@ -44,6 +44,22 @@ public struct DiskNode: Identifiable, Sendable, Equatable {
         }
         return nil
     }
+
+    @discardableResult
+    public mutating func replaceSubtree(at targetURL: URL, with replacement: DiskNode) -> Bool {
+        let normalizedTarget = targetURL.resolvingSymlinksInPath().standardizedFileURL
+        if url.resolvingSymlinksInPath().standardizedFileURL == normalizedTarget {
+            self.children = replacement.children
+            self.itemCount = replacement.itemCount
+            return true
+        }
+        for idx in children.indices where children[idx].isDirectory {
+            if children[idx].replaceSubtree(at: normalizedTarget, with: replacement) {
+                return true
+            }
+        }
+        return false
+    }
 }
 
 public struct DiskScanProgress: Sendable, Equatable {

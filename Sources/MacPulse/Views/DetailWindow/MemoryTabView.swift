@@ -102,7 +102,7 @@ private struct TopMemoryProcessesCard: View {
             title: "Top procesos por memoria RAM",
             systemImage: "list.bullet.rectangle",
             accent: .teal,
-            trailingText: "Solo lectura"
+            trailingText: "Procesos del usuario"
         ) {
             if appState.topMemoryProcesses.isEmpty {
                 Text("Recopilando procesos...")
@@ -140,6 +140,7 @@ private struct TopMemoryProcessesCard: View {
                         .font(.system(size: 12))
                         .monospacedDigit()
                         .padding(.vertical, 2)
+                        .help(proc.path ?? proc.name)
                     }
                 }
             }

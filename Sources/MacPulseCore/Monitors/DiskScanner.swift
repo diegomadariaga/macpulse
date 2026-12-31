@@ -85,6 +85,28 @@ public final class DiskScanner: Sendable {
         }
     }
 
+    /// Evita doble conteo de hardlinks registrando inodos con st_nlink > 1 por dispositivo.
+    private final class HardlinkTracker: @unchecked Sendable {
+        private struct InodeKey: Hashable {
+            let dev: dev_t
+            let ino: UInt64
+        }
+
+        private let lock = NSLock()
+        private var seen: Set<InodeKey> = []
+
+        @inline(__always)
+        func shouldCount(dev: dev_t, fileID: UInt64, linkCount: UInt32) -> Bool {
+            if linkCount <= 1 {
+                return true
+            }
+            lock.lock()
+            let inserted = seen.insert(InodeKey(dev: dev, ino: fileID)).inserted
+            lock.unlock()
+            return inserted
+        }
+    }
+
     private final class SharedScanState: @unchecked Sendable {
         private let lock = NSLock()
         private var scannedItems = 0
@@ -276,6 +298,7 @@ public final class DiskScanner: Sendable {
 
         let rootDev = rootStat.st_dev
         let shared = SharedScanState()
+        let hardlinks = HardlinkTracker()
         let budget = WorkerBudget(maxWorkers: Self.maxConcurrency)
         let bufferPool = BufferPool(bufferSize: Self.bulkBufferSize)
 
@@ -290,6 +313,7 @@ public final class DiskScanner: Sendable {
                     budget: budget,
                     bufferPool: bufferPool,
                     shared: shared,
+                    hardlinks: hardlinks,
                     onProgress: onProgress
                 )
                 ?? DiskNode(
@@ -332,6 +356,7 @@ public final class DiskScanner: Sendable {
         budget: WorkerBudget,
         bufferPool: BufferPool,
         shared: SharedScanState,
+        hardlinks: HardlinkTracker,
         onProgress: @escaping @Sendable (DiskScanProgress) -> Void
     ) async throws -> DiskNode? {
         var stillHoldsSlot = holdsWorkerSlot
@@ -354,6 +379,7 @@ public final class DiskScanner: Sendable {
                 keepChildren: keepChildren,
                 buffer: buffer,
                 shared: shared,
+                hardlinks: hardlinks,
                 onProgress: onProgress
             )
             bufferPool.checkin(buffer)
@@ -412,6 +438,7 @@ public final class DiskScanner: Sendable {
                                                 budget: budget,
                                                 bufferPool: bufferPool,
                                                 shared: shared,
+                                                hardlinks: hardlinks,
                                                 onProgress: onProgress
                                             )
                                         }
@@ -428,6 +455,7 @@ public final class DiskScanner: Sendable {
                                                 budget: budget,
                                                 bufferPool: bufferPool,
                                                 shared: shared,
+                                                hardlinks: hardlinks,
                                                 onProgress: onProgress
                                             )
                                         }
@@ -451,6 +479,7 @@ public final class DiskScanner: Sendable {
                                 budget: budget,
                                 bufferPool: bufferPool,
                                 shared: shared,
+                                hardlinks: hardlinks,
                                 onProgress: onProgress
                             )
                         }
@@ -484,6 +513,7 @@ public final class DiskScanner: Sendable {
                             rootDev: rootDev,
                             buffer: syncBuffer,
                             shared: shared,
+                            hardlinks: hardlinks,
                             onProgress: onProgress
                         ) {
                             dirSize &+= totals.bytes
@@ -519,6 +549,7 @@ public final class DiskScanner: Sendable {
                         budget: budget,
                         bufferPool: bufferPool,
                         shared: shared,
+                        hardlinks: hardlinks,
                         onProgress: onProgress
                     ) {
                         dirSize &+= subNode.sizeBytes
@@ -549,6 +580,7 @@ public final class DiskScanner: Sendable {
         rootDev: dev_t,
         buffer: BulkBuffer,
         shared: SharedScanState,
+        hardlinks: HardlinkTracker,
         onProgress: @Sendable (DiskScanProgress) -> Void
     ) throws -> (bytes: UInt64, items: Int)? {
         if Task.isCancelled {
@@ -562,6 +594,7 @@ public final class DiskScanner: Sendable {
             keepChildren: false,
             buffer: buffer,
             shared: shared,
+            hardlinks: hardlinks,
             onProgress: onProgress
         )
 
@@ -578,6 +611,7 @@ public final class DiskScanner: Sendable {
                 rootDev: rootDev,
                 buffer: buffer,
                 shared: shared,
+                hardlinks: hardlinks,
                 onProgress: onProgress
             ) {
                 totalBytes &+= subTotals.bytes
@@ -597,6 +631,7 @@ public final class DiskScanner: Sendable {
         keepChildren: Bool,
         buffer: BulkBuffer,
         shared: SharedScanState,
+        hardlinks: HardlinkTracker,
         onProgress: @Sendable (DiskScanProgress) -> Void
     ) throws -> DirectoryReadResult {
         var result = DirectoryReadResult()
@@ -633,8 +668,12 @@ public final class DiskScanner: Sendable {
             | UInt32(ATTR_CMN_ERROR)
             | UInt32(ATTR_CMN_DEVID)
             | UInt32(ATTR_CMN_OBJTYPE)
+            | UInt32(ATTR_CMN_FILEID)
         attrList.dirattr = UInt32(ATTR_DIR_MOUNTSTATUS)
-        attrList.fileattr = UInt32(ATTR_FILE_TOTALSIZE) | UInt32(ATTR_FILE_ALLOCSIZE)
+        attrList.fileattr =
+            UInt32(ATTR_FILE_LINKCOUNT)
+            | UInt32(ATTR_FILE_TOTALSIZE)
+            | UInt32(ATTR_FILE_ALLOCSIZE)
 
         var batchItems = 0
         var batchBytes: UInt64 = 0
@@ -660,6 +699,7 @@ public final class DiskScanner: Sendable {
                         rootDev: rootDev,
                         keepChildren: keepChildren,
                         shared: shared,
+                        hardlinks: hardlinks,
                         onProgress: onProgress
                     )
                 }
@@ -733,10 +773,26 @@ public final class DiskScanner: Sendable {
                     cursor = cursor.advanced(by: MemoryLayout<fsobj_type_t>.size)
                 }
 
+                var fileID: UInt64 = 0
+                var hasFileID = false
+                if (returned.commonattr & UInt32(ATTR_CMN_FILEID)) != 0 {
+                    fileID = cursor.loadUnaligned(as: UInt64.self)
+                    cursor = cursor.advanced(by: MemoryLayout<UInt64>.size)
+                    hasFileID = true
+                }
+
                 var mountStatus: UInt32 = 0
                 if (returned.dirattr & UInt32(ATTR_DIR_MOUNTSTATUS)) != 0 {
                     mountStatus = cursor.loadUnaligned(as: UInt32.self)
                     cursor = cursor.advanced(by: MemoryLayout<UInt32>.size)
+                }
+
+                var linkCount: UInt32 = 1
+                var hasLinkCount = false
+                if (returned.fileattr & UInt32(ATTR_FILE_LINKCOUNT)) != 0 {
+                    linkCount = cursor.loadUnaligned(as: UInt32.self)
+                    cursor = cursor.advanced(by: MemoryLayout<UInt32>.size)
+                    hasLinkCount = true
                 }
 
                 var totalSize: off_t = 0
@@ -780,18 +836,23 @@ public final class DiskScanner: Sendable {
                 } else {
                     let rawSize: off_t = hasAllocSize ? allocSize : (hasTotalSize ? totalSize : 0)
                     let fileSize = UInt64(max(0, rawSize))
-                    result.fileBytes &+= fileSize
+                    let shouldCountSize =
+                        !(hasLinkCount && linkCount > 1 && hasFileID)
+                        || hardlinks.shouldCount(dev: entryDev, fileID: fileID, linkCount: linkCount)
+                    let countedSize = shouldCountSize ? fileSize : 0
+                    result.fileBytes &+= countedSize
                     result.fileCount += 1
                     batchItems += 1
-                    batchBytes &+= fileSize
+                    batchBytes &+= countedSize
 
                     // Solo decodificar nombre si el archivo entra al top-K de un nivel retenido
                     if keepChildren,
-                        result.topK?.wouldAccept(sizeBytes: fileSize) == true,
+                        countedSize > 0,
+                        result.topK?.wouldAccept(sizeBytes: countedSize) == true,
                         let cStr = nameCStr
                     {
                         let name = String(cString: cStr)
-                        result.topK?.insert(.file(name: name, sizeBytes: fileSize))
+                        result.topK?.insert(.file(name: name, sizeBytes: countedSize))
                     }
                 }
             }
@@ -817,6 +878,7 @@ public final class DiskScanner: Sendable {
         rootDev: dev_t,
         keepChildren: Bool,
         shared: SharedScanState,
+        hardlinks: HardlinkTracker,
         onProgress: @Sendable (DiskScanProgress) -> Void
     ) throws -> DirectoryReadResult {
         var result = DirectoryReadResult()
@@ -890,13 +952,19 @@ public final class DiskScanner: Sendable {
             } else {
                 let allocated = UInt64(max(0, st.st_blocks)) * 512
                 let fileSize = allocated > 0 ? allocated : UInt64(max(0, st.st_size))
-                result.fileBytes &+= fileSize
+                let shouldCountSize = hardlinks.shouldCount(
+                    dev: st.st_dev,
+                    fileID: UInt64(st.st_ino),
+                    linkCount: UInt32(st.st_nlink)
+                )
+                let countedSize = shouldCountSize ? fileSize : 0
+                result.fileBytes &+= countedSize
                 result.fileCount += 1
                 batchItems += 1
-                batchBytes &+= fileSize
+                batchBytes &+= countedSize
 
-                if keepChildren, result.topK?.wouldAccept(sizeBytes: fileSize) == true {
-                    result.topK?.insert(.file(name: name, sizeBytes: fileSize))
+                if keepChildren, countedSize > 0, result.topK?.wouldAccept(sizeBytes: countedSize) == true {
+                    result.topK?.insert(.file(name: name, sizeBytes: countedSize))
                 }
             }
         }

@@ -6,6 +6,7 @@ import MacPulseCore
 @Observable
 final class DiskScannerUIState {
     var pathStack: [URL] = []
+    var visibleLimit: Int = 35
     var pendingTrashNode: DiskNode?
     var trashErrorMessage: String?
 }
@@ -39,6 +40,7 @@ struct DiskScannerView: View {
             HStack(spacing: 10) {
                 Button {
                     uiState.pathStack.removeAll()
+                    uiState.visibleLimit = 35
                     appState.startDiskScan(at: FileManager.default.homeDirectoryForCurrentUser)
                 } label: {
                     Label("Escanear carpeta de usuario (~)", systemImage: "house")
@@ -106,6 +108,7 @@ struct DiskScannerView: View {
                                 } else {
                                     uiState.pathStack = Array(uiState.pathStack.prefix(idx))
                                 }
+                                uiState.visibleLimit = 35
                             } label: {
                                 Text(crumb.name)
                                     .font(.system(size: 11.5, weight: idx == crumbs.count - 1 ? .semibold : .regular))
@@ -133,26 +136,48 @@ struct DiskScannerView: View {
                 Divider()
 
                 if node.children.isEmpty {
-                    Text("No hay subelementos detallados en este nivel.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if appState.drillingDownURL == node.url {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("Analizando subcarpeta…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         .padding(.vertical, 6)
+                    } else {
+                        Text("No hay subelementos detallados en este nivel.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 6)
+                    }
                 } else {
                     VStack(spacing: 6) {
                         let parentSize = max(1.0, Double(node.sizeBytes))
-                        ForEach(node.children.prefix(35)) { child in
+                        let visibleChildren = Array(node.children.prefix(uiState.visibleLimit))
+                        let hiddenCount = max(0, node.children.count - visibleChildren.count)
+                        let shownBytes = visibleChildren.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+                        let remainingBytes = node.sizeBytes > shownBytes ? (node.sizeBytes - shownBytes) : 0
+
+                        ForEach(visibleChildren) { child in
                             let share = min(1.0, Double(child.sizeBytes) / parentSize)
+                            let canDrillInto = child.isDirectory && (!child.children.isEmpty || child.itemCount > 0 || child.sizeBytes > 0)
                             HStack(spacing: 10) {
                                 Image(systemName: child.isDirectory ? "folder.fill" : "doc.fill")
                                     .foregroundStyle(child.isDirectory ? .blue : .secondary)
                                     .frame(width: 16)
 
                                 VStack(alignment: .leading, spacing: 3) {
-                                    HStack {
+                                    HStack(spacing: 4) {
                                         Text(child.name)
                                             .font(.system(size: 12.5, weight: .medium))
                                             .lineLimit(1)
                                             .truncationMode(.middle)
+                                        if canDrillInto {
+                                            Image(systemName: "chevron.right")
+                                                .font(.system(size: 9, weight: .semibold))
+                                                .foregroundStyle(.tertiary)
+                                        }
                                         Spacer()
                                         Text(Formatting.diskBytes(child.sizeBytes))
                                             .font(.system(size: 12, weight: .semibold))
@@ -173,8 +198,11 @@ struct DiskScannerView: View {
                                 }
                                 .contentShape(Rectangle())
                                 .onTapGesture {
-                                    if child.isDirectory && !child.children.isEmpty {
-                                        uiState.pathStack.append(child.url)
+                                    guard canDrillInto else { return }
+                                    uiState.pathStack.append(child.url)
+                                    uiState.visibleLimit = 35
+                                    if child.children.isEmpty {
+                                        appState.drillDownScannedDirectory(at: child.url)
                                     }
                                 }
 
@@ -198,6 +226,56 @@ struct DiskScannerView: View {
                                 .help("Mover a la Papelera")
                             }
                             .padding(.vertical, 3)
+                        }
+
+                        if remainingBytes > 0 {
+                            let share = min(1.0, Double(remainingBytes) / parentSize)
+                            HStack(spacing: 10) {
+                                Image(systemName: "ellipsis.circle")
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 16)
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(
+                                            hiddenCount > 0
+                                                ? "Otros \(hiddenCount)+ elementos no mostrados"
+                                                : "Resto de archivos menores"
+                                        )
+                                        .font(.system(size: 12, weight: .regular))
+                                        .foregroundStyle(.secondary)
+                                        Spacer()
+                                        Text(Formatting.diskBytes(remainingBytes))
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(.secondary)
+                                            .monospacedDigit()
+                                    }
+
+                                    Canvas { context, size in
+                                        let bg = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2)
+                                        context.fill(bg, with: .color(Color.primary.opacity(0.05)))
+                                        let fillWidth = max(3, size.width * CGFloat(share))
+                                        let fg = Path(
+                                            roundedRect: CGRect(x: 0, y: 0, width: fillWidth, height: size.height),
+                                            cornerRadius: size.height / 2)
+                                        context.fill(fg, with: .color(Color.secondary.opacity(0.28)))
+                                    }
+                                    .frame(height: 4)
+                                }
+                            }
+                            .padding(.vertical, 3)
+                        }
+
+                        if hiddenCount > 0 {
+                            HStack {
+                                Button("Mostrar todos (\(node.children.count))") {
+                                    uiState.visibleLimit = node.children.count
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                Spacer()
+                            }
+                            .padding(.top, 2)
                         }
                     }
                 }
@@ -258,6 +336,7 @@ struct DiskScannerView: View {
         panel.message = "Selecciona una carpeta o volumen para analizar su espacio"
         if panel.runModal() == .OK, let url = panel.url {
             uiState.pathStack.removeAll()
+            uiState.visibleLimit = 35
             appState.startDiskScan(at: url)
         }
     }

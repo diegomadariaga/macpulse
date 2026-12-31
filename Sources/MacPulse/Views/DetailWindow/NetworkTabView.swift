@@ -74,7 +74,7 @@ struct NetworkTabView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(iface.displayName)
                                         .font(.system(size: 13, weight: .medium))
-                                    Text(iface.ipAddress ?? "Sin IPv4 asignada")
+                                    Text(iface.ipAddress ?? "Sin IP asignada")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .monospacedDigit()

@@ -196,8 +196,7 @@ public final class UpdateController {
                     }
                 }
 
-                let isSkipped = !userInitiated && skippedVersion == latest.version.description
-                if !isSkipped {
+                if userInitiated {
                     onPromptUserForUpdate?(latest)
                 }
             } else {
