@@ -23,6 +23,11 @@ enum StatusBarRenderer {
         let labelW = ("SSD" as NSString).size(withAttributes: labelAttrs).width
         return max(31, ceil(max(valueW, labelW)) + 3)
     }()
+    private static let powerColumnWidth: CGFloat = {
+        let valueW = ("99.9W" as NSString).size(withAttributes: valueAttrs).width
+        let labelW = ("PWR" as NSString).size(withAttributes: labelAttrs).width
+        return max(34, ceil(max(valueW, labelW)) + 3)
+    }()
 
     // Pre-construir fuentes, estilos y diccionarios de atributos una sola vez
     private static let speedFont = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .semibold)
@@ -102,7 +107,7 @@ enum StatusBarRenderer {
         }
 
         var columns: [Column] = []
-        columns.reserveCapacity(5)
+        columns.reserveCapacity(7)
 
         if config.showNetwork {
             columns.append(
@@ -140,6 +145,22 @@ enum StatusBarRenderer {
             columns.append(
                 Column(
                     kind: .metric(label: "SSD", value: diskPct),
+                    width: metricColumnWidth
+                ))
+        }
+        if config.showPower {
+            let wattsText = appState.effectiveSystemPowerWatts.map { Formatting.compactWatts($0) } ?? "—"
+            columns.append(
+                Column(
+                    kind: .metric(label: "PWR", value: wattsText),
+                    width: powerColumnWidth
+                ))
+        }
+        if config.showBattery {
+            let batText = appState.powerThermal.hasBattery ? Formatting.percent(appState.powerThermal.chargePercent) : "AC"
+            columns.append(
+                Column(
+                    kind: .metric(label: "BAT", value: batText),
                     width: metricColumnWidth
                 ))
         }

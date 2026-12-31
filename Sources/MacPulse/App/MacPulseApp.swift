@@ -172,7 +172,9 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             ("Uso de CPU (%)", appState.menuBarConfig.showCPU, 1),
             ("Uso de GPU (%)", appState.menuBarConfig.showGPU, 2),
             ("Memoria RAM (%)", appState.menuBarConfig.showMemory, 3),
-            ("Almacenamiento principal (%)", appState.menuBarConfig.showDisk, 4)
+            ("Almacenamiento principal (%)", appState.menuBarConfig.showDisk, 4),
+            ("Consumo energético (W)", appState.menuBarConfig.showPower, 5),
+            ("Batería (%)", appState.menuBarConfig.showBattery, 6)
         ]
         for (title, isEnabled, tag) in toggles {
             let item = NSMenuItem(title: title, action: #selector(toggleMenuBarMetric(_:)), keyEquivalent: "")
@@ -233,6 +235,8 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         case 2: appState.menuBarConfig.showGPU.toggle()
         case 3: appState.menuBarConfig.showMemory.toggle()
         case 4: appState.menuBarConfig.showDisk.toggle()
+        case 5: appState.menuBarConfig.showPower.toggle()
+        case 6: appState.menuBarConfig.showBattery.toggle()
         default: break
         }
     }
@@ -257,7 +261,8 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         case 3: tab = .compute
         case 4: tab = .memory
         case 5: tab = .storage
-        case 6:
+        case 6: tab = .power
+        case 7:
             guard appState.tvRemote.isEnabled else { return }
             tab = .tv
         default:
@@ -298,7 +303,7 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
-        // Menú Ver (navegación rápida de pestañas Cmd+1..6 y refresco Cmd+R)
+        // Menú Ver (navegación rápida de pestañas Cmd+1..7 y refresco Cmd+R)
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: "Ver")
         let tabBindings: [(DetailTab, String, Int)] = [
@@ -307,7 +312,8 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             (.compute, "3", 3),
             (.memory, "4", 4),
             (.storage, "5", 5),
-            (.tv, "6", 6)
+            (.power, "6", 6),
+            (.tv, "7", 7)
         ]
         for (tab, key, tag) in tabBindings {
             let item = NSMenuItem(title: tab.rawValue, action: #selector(selectTabFromMenu(_:)), keyEquivalent: key)

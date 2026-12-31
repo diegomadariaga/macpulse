@@ -8,9 +8,11 @@ public struct MenuBarConfig: Sendable, Equatable {
     public var showGPU: Bool
     public var showMemory: Bool
     public var showDisk: Bool
+    public var showPower: Bool
+    public var showBattery: Bool
 
     public var hasAnyEnabled: Bool {
-        showNetwork || showCPU || showGPU || showMemory || showDisk
+        showNetwork || showCPU || showGPU || showMemory || showDisk || showPower || showBattery
     }
 
     public init(
@@ -18,13 +20,17 @@ public struct MenuBarConfig: Sendable, Equatable {
         showCPU: Bool = false,
         showGPU: Bool = false,
         showMemory: Bool = false,
-        showDisk: Bool = false
+        showDisk: Bool = false,
+        showPower: Bool = false,
+        showBattery: Bool = false
     ) {
         self.showNetwork = showNetwork
         self.showCPU = showCPU
         self.showGPU = showGPU
         self.showMemory = showMemory
         self.showDisk = showDisk
+        self.showPower = showPower
+        self.showBattery = showBattery
     }
 }
 
@@ -110,6 +116,8 @@ public struct MenuBarDisplaySnapshot: Equatable, Sendable {
     public let gpuPercent: Int?
     public let memoryPercent: Int?
     public let diskPercent: Int?
+    public let powerTenthsWatts: Int?
+    public let batteryPercent: Int?
 
     public init(
         config: MenuBarConfig,
@@ -118,7 +126,9 @@ public struct MenuBarDisplaySnapshot: Equatable, Sendable {
         cpu: CPUMetrics,
         gpu: GPUMetrics,
         memory: MemoryMetrics,
-        storage: StorageMetrics
+        storage: StorageMetrics,
+        powerThermal: PowerThermalMetrics = .empty,
+        siliconEnergy: SiliconEnergyMetrics = .empty
     ) {
         self.config = config
         self.networkSpeedUnit = unit
@@ -131,6 +141,21 @@ public struct MenuBarDisplaySnapshot: Equatable, Sendable {
             self.diskPercent = storage.rootVolume.map { Self.percentKey($0.usagePercent) } ?? -1
         } else {
             self.diskPercent = nil
+        }
+        if config.showPower {
+            let watts = powerThermal.systemPowerWatts ?? (siliconEnergy.isAvailable ? siliconEnergy.totalPackagePowerWatts : nil)
+            if let w = watts, w.isFinite {
+                self.powerTenthsWatts = Int((max(0, w) * 10.0).rounded(.toNearestOrEven))
+            } else {
+                self.powerTenthsWatts = -1
+            }
+        } else {
+            self.powerTenthsWatts = nil
+        }
+        if config.showBattery {
+            self.batteryPercent = powerThermal.hasBattery ? Self.percentKey(powerThermal.chargePercent) : -1
+        } else {
+            self.batteryPercent = nil
         }
     }
 
@@ -145,7 +170,7 @@ public struct MenuBarDisplaySnapshot: Equatable, Sendable {
 @Observable
 public final class AppState {
     private struct PendingObservations: OptionSet {
-        let rawValue: UInt16
+        let rawValue: UInt32
         static let network = PendingObservations(rawValue: 1 << 0)
         static let networkHistory = PendingObservations(rawValue: 1 << 1)
         static let cpu = PendingObservations(rawValue: 1 << 2)
@@ -158,6 +183,10 @@ public final class AppState {
         static let diskHistory = PendingObservations(rawValue: 1 << 9)
         static let topCPUProcesses = PendingObservations(rawValue: 1 << 10)
         static let topMemoryProcesses = PendingObservations(rawValue: 1 << 11)
+        static let powerThermal = PendingObservations(rawValue: 1 << 12)
+        static let powerHistory = PendingObservations(rawValue: 1 << 13)
+        static let siliconEnergy = PendingObservations(rawValue: 1 << 14)
+        static let aneHistory = PendingObservations(rawValue: 1 << 15)
     }
 
     // MARK: - Almacenamiento interno (evita mutaciones @Observable en reposo cuando !isExpandedUIActive)
@@ -166,6 +195,8 @@ public final class AppState {
     @ObservationIgnored private var _gpu: GPUMetrics = .empty
     @ObservationIgnored private var _memory: MemoryMetrics = .empty
     @ObservationIgnored private var _storage: StorageMetrics = .empty
+    @ObservationIgnored private var _powerThermal: PowerThermalMetrics = .empty
+    @ObservationIgnored private var _siliconEnergy: SiliconEnergyMetrics = .empty
     @ObservationIgnored private var _topCPUProcesses: [ProcessSample] = []
     @ObservationIgnored private var _topMemoryProcesses: [ProcessSample] = []
 
@@ -176,6 +207,9 @@ public final class AppState {
     @ObservationIgnored private var _memoryHistory = RingBuffer<Double>(capacity: 60)
     @ObservationIgnored private var _diskReadHistory = RingBuffer<Double>(capacity: 60)
     @ObservationIgnored private var _diskWriteHistory = RingBuffer<Double>(capacity: 60)
+    @ObservationIgnored private var _powerWattsHistory = RingBuffer<Double>(capacity: 60)
+    @ObservationIgnored private var _socTempHistory = RingBuffer<Double>(capacity: 60)
+    @ObservationIgnored private var _anePowerHistory = RingBuffer<Double>(capacity: 60)
     @ObservationIgnored private var pendingObservations: PendingObservations = []
     @ObservationIgnored private var lastMenuBarSnapshot: MenuBarDisplaySnapshot?
 
@@ -258,6 +292,48 @@ public final class AppState {
                 pendingObservations.insert(.storage)
             }
         }
+    }
+
+    public var powerThermal: PowerThermalMetrics {
+        get {
+            access(keyPath: \.powerThermal)
+            return _powerThermal
+        }
+        set {
+            guard _powerThermal != newValue else { return }
+            if isExpandedUIActive {
+                withMutation(keyPath: \.powerThermal) { _powerThermal = newValue }
+            } else {
+                _powerThermal = newValue
+                pendingObservations.insert(.powerThermal)
+            }
+        }
+    }
+
+    public var siliconEnergy: SiliconEnergyMetrics {
+        get {
+            access(keyPath: \.siliconEnergy)
+            return _siliconEnergy
+        }
+        set {
+            guard _siliconEnergy != newValue else { return }
+            if isExpandedUIActive {
+                withMutation(keyPath: \.siliconEnergy) { _siliconEnergy = newValue }
+            } else {
+                _siliconEnergy = newValue
+                pendingObservations.insert(.siliconEnergy)
+            }
+        }
+    }
+
+    public var effectiveSystemPowerWatts: Double? {
+        if let watts = powerThermal.systemPowerWatts {
+            return watts
+        }
+        if siliconEnergy.isAvailable && siliconEnergy.totalPackagePowerWatts > 0 {
+            return siliconEnergy.totalPackagePowerWatts
+        }
+        return nil
     }
 
     public var topCPUProcesses: [ProcessSample] {
@@ -398,6 +474,51 @@ public final class AppState {
         }
     }
 
+    public var powerWattsHistory: RingBuffer<Double> {
+        get {
+            access(keyPath: \.powerWattsHistory)
+            return _powerWattsHistory
+        }
+        set {
+            if isExpandedUIActive {
+                withMutation(keyPath: \.powerWattsHistory) { _powerWattsHistory = newValue }
+            } else {
+                _powerWattsHistory = newValue
+                pendingObservations.insert(.powerHistory)
+            }
+        }
+    }
+
+    public var socTempHistory: RingBuffer<Double> {
+        get {
+            access(keyPath: \.socTempHistory)
+            return _socTempHistory
+        }
+        set {
+            if isExpandedUIActive {
+                withMutation(keyPath: \.socTempHistory) { _socTempHistory = newValue }
+            } else {
+                _socTempHistory = newValue
+                pendingObservations.insert(.powerHistory)
+            }
+        }
+    }
+
+    public var anePowerHistory: RingBuffer<Double> {
+        get {
+            access(keyPath: \.anePowerHistory)
+            return _anePowerHistory
+        }
+        set {
+            if isExpandedUIActive {
+                withMutation(keyPath: \.anePowerHistory) { _anePowerHistory = newValue }
+            } else {
+                _anePowerHistory = newValue
+                pendingObservations.insert(.aneHistory)
+            }
+        }
+    }
+
     // MARK: - Configuración de barra de menú
     public var menuBarConfig: MenuBarConfig {
         didSet { saveMenuBarConfig() }
@@ -487,6 +608,8 @@ public final class AppState {
     private let memoryMonitor = MemoryMonitor()
     private let processMonitor = ProcessMonitor()
     private let storageMonitor = StorageMonitor()
+    private let powerThermalMonitor = PowerThermalMonitor()
+    private let siliconEnergyMonitor = SiliconEnergyMonitor()
     private let diskScanner = DiskScanner()
 
     private let samplingQueue = DispatchQueue(label: "com.macpulse.sampler", qos: .utility)
@@ -664,6 +787,8 @@ public final class AppState {
         static let showGPU = "macpulse.menubar.showGPU"
         static let showMemory = "macpulse.menubar.showMemory"
         static let showDisk = "macpulse.menubar.showDisk"
+        static let showPower = "macpulse.menubar.showPower"
+        static let showBattery = "macpulse.menubar.showBattery"
         static let networkSpeedUnit = "macpulse.network.speedUnit"
     }
 
@@ -707,6 +832,9 @@ public final class AppState {
 
         syncSamplingPlan()
         tvRemote.setSystemSuspended(isNowSuspended)
+        if !isNowSuspended {
+            siliconEnergyMonitor.resetBaseline()
+        }
         if !isNowSuspended, coordinator.isRunningState, isExpandedUIActive || menuBarConfig.hasAnyEnabled {
             triggerImmediateSample(forceVolumeRefresh: true)
         }
@@ -724,6 +852,8 @@ public final class AppState {
         let memMon = memoryMonitor
         let procMon = processMonitor
         let stoMon = storageMonitor
+        let pwrMon = powerThermalMonitor
+        let silMon = siliconEnergyMonitor
         let coord = coordinator
 
         coord.start(on: samplingQueue) { [weak self] in
@@ -740,6 +870,8 @@ public final class AppState {
                     memoryMonitor: memMon,
                     processMonitor: procMon,
                     storageMonitor: stoMon,
+                    powerThermalMonitor: pwrMon,
+                    siliconEnergyMonitor: silMon,
                     coord: coord
                 )
                 return
@@ -755,8 +887,10 @@ public final class AppState {
             // Con UI cerrado, actualizar disco solo cada 30 s (statfs) en vez de cada 1 s
             let needStorage = expanded || (config.showDisk && (info.tick % 30 == 0))
             let needProcesses = expanded && plan.needsProcesses && (info.tick % 2 == 0 || info.needsProcessBootstrap)
+            let needPowerThermal = expanded || config.showPower || config.showBattery
+            let needSiliconEnergy = expanded || config.showPower
 
-            if needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses {
+            if needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses || needPowerThermal || needSiliconEnergy {
                 let payload = Self.collectSample(
                     networkMonitor: netMon,
                     cpuMonitor: cpuMon,
@@ -764,12 +898,16 @@ public final class AppState {
                     memoryMonitor: memMon,
                     processMonitor: procMon,
                     storageMonitor: stoMon,
+                    powerThermalMonitor: pwrMon,
+                    siliconEnergyMonitor: silMon,
                     needNetwork: needNetwork,
                     needCPU: needCPU,
                     needGPU: needGPU,
                     needMemory: needMemory,
                     needStorage: needStorage,
                     needProcesses: needProcesses,
+                    needPowerThermal: needPowerThermal,
+                    needSiliconEnergy: needSiliconEnergy,
                     expanded: expanded,
                     forceVolumeRefresh: false,
                     appendHistory: true
@@ -794,6 +932,8 @@ public final class AppState {
                 memoryMonitor: memMon,
                 processMonitor: procMon,
                 storageMonitor: stoMon,
+                powerThermalMonitor: pwrMon,
+                siliconEnergyMonitor: silMon,
                 coord: coord
             )
         }
@@ -971,6 +1111,19 @@ public final class AppState {
         if menuBarConfig.showDisk, let root = _storage.rootVolume {
             parts.append("SSD \(Formatting.percent(root.usagePercent))")
         }
+        if menuBarConfig.showPower {
+            let watts = _powerThermal.systemPowerWatts ?? (_siliconEnergy.isAvailable ? _siliconEnergy.totalPackagePowerWatts : nil)
+            if let watts {
+                parts.append(Formatting.compactWatts(watts))
+            }
+        }
+        if menuBarConfig.showBattery {
+            if _powerThermal.hasBattery {
+                parts.append("BAT \(Formatting.percent(_powerThermal.chargePercent))")
+            } else {
+                parts.append("AC")
+            }
+        }
         return parts.isEmpty ? nil : parts.joined(separator: "  ")
     }
 
@@ -986,6 +1139,8 @@ public final class AppState {
         let gpu: GPUMetrics?
         let memory: MemoryMetrics?
         let storage: StorageMetrics?
+        let powerThermal: PowerThermalMetrics?
+        let siliconEnergy: SiliconEnergyMetrics?
         let processes: (topCPU: [ProcessSample], topMemory: [ProcessSample])?
         let appendHistory: Bool
         let includedDiskIO: Bool
@@ -1009,7 +1164,9 @@ public final class AppState {
             cpu: _cpu,
             gpu: _gpu,
             memory: _memory,
-            storage: _storage
+            storage: _storage,
+            powerThermal: _powerThermal,
+            siliconEnergy: _siliconEnergy
         )
         if force || snapshot != lastMenuBarSnapshot {
             lastMenuBarSnapshot = snapshot
@@ -1054,6 +1211,19 @@ public final class AppState {
             withMutation(keyPath: \.diskReadHistory) {}
             withMutation(keyPath: \.diskWriteHistory) {}
         }
+        if pending.contains(.powerThermal) {
+            withMutation(keyPath: \.powerThermal) {}
+        }
+        if pending.contains(.powerHistory) {
+            withMutation(keyPath: \.powerWattsHistory) {}
+            withMutation(keyPath: \.socTempHistory) {}
+        }
+        if pending.contains(.siliconEnergy) {
+            withMutation(keyPath: \.siliconEnergy) {}
+        }
+        if pending.contains(.aneHistory) {
+            withMutation(keyPath: \.anePowerHistory) {}
+        }
         if pending.contains(.topCPUProcesses) {
             withMutation(keyPath: \.topCPUProcesses) {}
         }
@@ -1069,12 +1239,16 @@ public final class AppState {
         memoryMonitor: MemoryMonitor,
         processMonitor: ProcessMonitor,
         storageMonitor: StorageMonitor,
+        powerThermalMonitor: PowerThermalMonitor,
+        siliconEnergyMonitor: SiliconEnergyMonitor,
         needNetwork: Bool,
         needCPU: Bool,
         needGPU: Bool,
         needMemory: Bool,
         needStorage: Bool,
         needProcesses: Bool,
+        needPowerThermal: Bool,
+        needSiliconEnergy: Bool,
         expanded: Bool,
         forceVolumeRefresh: Bool,
         appendHistory: Bool
@@ -1091,6 +1265,8 @@ public final class AppState {
                 includeDiskIO: includeDiskIO,
                 includePurgeable: expanded
             ) : nil
+        let pwrSnap = needPowerThermal ? powerThermalMonitor.sample(includeThermalDetails: expanded) : nil
+        let silSnap = needSiliconEnergy ? siliconEnergyMonitor.sample() : nil
         let procSnap = needProcesses ? processMonitor.sample(topCount: 8) : nil
 
         return SamplePayload(
@@ -1099,6 +1275,8 @@ public final class AppState {
             gpu: gpuSnap,
             memory: memSnap,
             storage: stoSnap,
+            powerThermal: pwrSnap,
+            siliconEnergy: silSnap,
             processes: procSnap,
             appendHistory: appendHistory,
             includedDiskIO: includeDiskIO
@@ -1113,6 +1291,8 @@ public final class AppState {
         memoryMonitor: MemoryMonitor,
         processMonitor: ProcessMonitor,
         storageMonitor: StorageMonitor,
+        powerThermalMonitor: PowerThermalMonitor,
+        siliconEnergyMonitor: SiliconEnergyMonitor,
         coord: SamplerCoordinator
     ) {
         while let next = coord.finishSampleAndTakePendingImmediate() {
@@ -1129,8 +1309,11 @@ public final class AppState {
             let needMemory = expanded || config.showMemory
             let needStorage = expanded || config.showDisk
             let needProcesses = expanded && plan.needsProcesses
+            let needPowerThermal = expanded || config.showPower || config.showBattery
+            let needSiliconEnergy = expanded || config.showPower
 
-            guard needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses else {
+            guard needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses || needPowerThermal || needSiliconEnergy
+            else {
                 continue
             }
 
@@ -1141,12 +1324,16 @@ public final class AppState {
                 memoryMonitor: memoryMonitor,
                 processMonitor: processMonitor,
                 storageMonitor: storageMonitor,
+                powerThermalMonitor: powerThermalMonitor,
+                siliconEnergyMonitor: siliconEnergyMonitor,
                 needNetwork: needNetwork,
                 needCPU: needCPU,
                 needGPU: needGPU,
                 needMemory: needMemory,
                 needStorage: needStorage,
                 needProcesses: needProcesses,
+                needPowerThermal: needPowerThermal,
+                needSiliconEnergy: needSiliconEnergy,
                 expanded: expanded,
                 forceVolumeRefresh: next.forceVolumeRefresh,
                 appendHistory: false
@@ -1175,8 +1362,11 @@ public final class AppState {
         let needMemory = expanded || config.showMemory
         let needStorage = expanded || config.showDisk
         let needProcesses = expanded && needsProcessSampling
+        let needPowerThermal = expanded || config.showPower || config.showBattery
+        let needSiliconEnergy = expanded || config.showPower
 
-        guard needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses else {
+        guard needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses || needPowerThermal || needSiliconEnergy
+        else {
             notifyMenuBarIfNeeded()
             return
         }
@@ -1187,6 +1377,8 @@ public final class AppState {
         let memMon = memoryMonitor
         let procMon = processMonitor
         let stoMon = storageMonitor
+        let pwrMon = powerThermalMonitor
+        let silMon = siliconEnergyMonitor
         let coord = coordinator
 
         guard coord.beginOrQueueImmediateSample(forceVolumeRefresh: forceVolumeRefresh) else {
@@ -1209,8 +1401,11 @@ public final class AppState {
                 let currentNeedMemory = currentExpanded || currentConfig.showMemory
                 let currentNeedStorage = currentExpanded || currentConfig.showDisk
                 let currentNeedProcesses = currentExpanded && plan.needsProcesses
+                let currentNeedPowerThermal = currentExpanded || currentConfig.showPower || currentConfig.showBattery
+                let currentNeedSiliconEnergy = currentExpanded || currentConfig.showPower
 
-                if currentNeedNetwork || currentNeedCPU || currentNeedGPU || currentNeedMemory || currentNeedStorage || currentNeedProcesses
+                if currentNeedNetwork || currentNeedCPU || currentNeedGPU || currentNeedMemory || currentNeedStorage
+                    || currentNeedProcesses || currentNeedPowerThermal || currentNeedSiliconEnergy
                 {
                     let payload = Self.collectSample(
                         networkMonitor: netMon,
@@ -1219,12 +1414,16 @@ public final class AppState {
                         memoryMonitor: memMon,
                         processMonitor: procMon,
                         storageMonitor: stoMon,
+                        powerThermalMonitor: pwrMon,
+                        siliconEnergyMonitor: silMon,
                         needNetwork: currentNeedNetwork,
                         needCPU: currentNeedCPU,
                         needGPU: currentNeedGPU,
                         needMemory: currentNeedMemory,
                         needStorage: currentNeedStorage,
                         needProcesses: currentNeedProcesses,
+                        needPowerThermal: currentNeedPowerThermal,
+                        needSiliconEnergy: currentNeedSiliconEnergy,
                         expanded: currentExpanded,
                         forceVolumeRefresh: forceVolumeRefresh,
                         appendHistory: false
@@ -1250,6 +1449,8 @@ public final class AppState {
                 memoryMonitor: memMon,
                 processMonitor: procMon,
                 storageMonitor: stoMon,
+                powerThermalMonitor: pwrMon,
+                siliconEnergyMonitor: silMon,
                 coord: coord
             )
         }
@@ -1367,6 +1568,63 @@ public final class AppState {
                 }
             }
         }
+        if let pwr = payload.powerThermal {
+            if _powerThermal != pwr {
+                if publish {
+                    withMutation(keyPath: \.powerThermal) { _powerThermal = pwr }
+                } else {
+                    _powerThermal = pwr
+                    pendingObservations.insert(.powerThermal)
+                }
+            }
+            if appendHistory {
+                if let socTemp = pwr.socTemperatureC {
+                    if publish {
+                        withMutation(keyPath: \.socTempHistory) {
+                            _socTempHistory.append(socTemp)
+                        }
+                    } else {
+                        _socTempHistory.append(socTemp)
+                        pendingObservations.insert(.powerHistory)
+                    }
+                }
+            }
+        }
+        if let sil = payload.siliconEnergy {
+            if _siliconEnergy != sil {
+                if publish {
+                    withMutation(keyPath: \.siliconEnergy) { _siliconEnergy = sil }
+                } else {
+                    _siliconEnergy = sil
+                    pendingObservations.insert(.siliconEnergy)
+                }
+            }
+            if appendHistory && sil.isAvailable {
+                if publish {
+                    withMutation(keyPath: \.anePowerHistory) {
+                        _anePowerHistory.append(sil.anePowerWatts)
+                    }
+                } else {
+                    _anePowerHistory.append(sil.anePowerWatts)
+                    pendingObservations.insert(.aneHistory)
+                }
+            }
+        }
+        if appendHistory && (payload.powerThermal != nil || payload.siliconEnergy != nil) {
+            let watts =
+                _powerThermal.systemPowerWatts
+                ?? (_siliconEnergy.isAvailable ? _siliconEnergy.totalPackagePowerWatts : nil)
+            if let watts {
+                if publish {
+                    withMutation(keyPath: \.powerWattsHistory) {
+                        _powerWattsHistory.append(watts)
+                    }
+                } else {
+                    _powerWattsHistory.append(watts)
+                    pendingObservations.insert(.powerHistory)
+                }
+            }
+        }
         if let p = payload.processes {
             if _topCPUProcesses != p.topCPU {
                 if publish {
@@ -1459,14 +1717,24 @@ public final class AppState {
     private static func loadMenuBarConfig(from defaults: UserDefaults) -> MenuBarConfig {
         let hasSaved = defaults.object(forKey: DefaultsKey.showNetwork) != nil
         if !hasSaved {
-            return MenuBarConfig(showNetwork: true, showCPU: false, showGPU: false, showMemory: false, showDisk: false)
+            return MenuBarConfig(
+                showNetwork: true,
+                showCPU: false,
+                showGPU: false,
+                showMemory: false,
+                showDisk: false,
+                showPower: false,
+                showBattery: false
+            )
         }
         return MenuBarConfig(
             showNetwork: defaults.bool(forKey: DefaultsKey.showNetwork),
             showCPU: defaults.bool(forKey: DefaultsKey.showCPU),
             showGPU: defaults.bool(forKey: DefaultsKey.showGPU),
             showMemory: defaults.bool(forKey: DefaultsKey.showMemory),
-            showDisk: defaults.bool(forKey: DefaultsKey.showDisk)
+            showDisk: defaults.bool(forKey: DefaultsKey.showDisk),
+            showPower: defaults.bool(forKey: DefaultsKey.showPower),
+            showBattery: defaults.bool(forKey: DefaultsKey.showBattery)
         )
     }
 
@@ -1476,6 +1744,8 @@ public final class AppState {
         defaults.set(menuBarConfig.showGPU, forKey: DefaultsKey.showGPU)
         defaults.set(menuBarConfig.showMemory, forKey: DefaultsKey.showMemory)
         defaults.set(menuBarConfig.showDisk, forKey: DefaultsKey.showDisk)
+        defaults.set(menuBarConfig.showPower, forKey: DefaultsKey.showPower)
+        defaults.set(menuBarConfig.showBattery, forKey: DefaultsKey.showBattery)
         syncSamplingPlan()
         notifyMenuBarIfNeeded(force: true)
         if menuBarConfig.hasAnyEnabled {

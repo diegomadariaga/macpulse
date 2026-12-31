@@ -382,3 +382,229 @@ public struct StorageMetrics: Sendable, Equatable {
         self.writeBytesPerSec = writeBytesPerSec
     }
 }
+
+public enum ThermalPressureLevel: String, Sendable, Equatable {
+    case nominal = "Nominal"
+    case fair = "Moderado"
+    case serious = "Serio"
+    case critical = "Crítico"
+
+    public static func from(_ state: ProcessInfo.ThermalState) -> ThermalPressureLevel {
+        switch state {
+        case .nominal: return .nominal
+        case .fair: return .fair
+        case .serious: return .serious
+        case .critical: return .critical
+        @unknown default: return .nominal
+        }
+    }
+}
+
+public enum BatteryChargingState: String, Sendable, Equatable {
+    case charging = "Cargando"
+    case discharging = "En batería"
+    case full = "Cargada"
+    case onAdapterNotCharging = "Conectado (sin carga)"
+    case desktop = "Corriente AC"
+}
+
+public struct FanSnapshot: Identifiable, Sendable, Equatable {
+    public let id: Int
+    public let name: String
+    public let currentRPM: Double
+    public let minRPM: Double
+    public let maxRPM: Double
+
+    public var usagePercent: Double {
+        guard maxRPM > 0 else { return 0 }
+        return min(100, max(0, (currentRPM / maxRPM) * 100.0))
+    }
+
+    public init(id: Int, name: String, currentRPM: Double, minRPM: Double, maxRPM: Double) {
+        self.id = id
+        self.name = name
+        self.currentRPM = currentRPM
+        self.minRPM = minRPM
+        self.maxRPM = maxRPM
+    }
+}
+
+public struct TemperatureSensorReading: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let celsius: Double
+
+    public init(id: String, name: String, celsius: Double) {
+        self.id = id
+        self.name = name
+        self.celsius = celsius
+    }
+}
+
+public struct PowerThermalMetrics: Sendable, Equatable {
+    public let hasBattery: Bool
+    public let chargePercent: Double
+    public let chargingState: BatteryChargingState
+    public let externalConnected: Bool
+    public let isCharging: Bool
+    public let isFullyCharged: Bool
+    public let timeRemainingMinutes: Int?
+    public let cycleCount: Int?
+    public let designCycleCount: Int?
+    public let healthPercent: Double?
+    public let nominalCapacitymAh: Int?
+    public let designCapacitymAh: Int?
+    public let voltageVolts: Double?
+    public let amperageAmps: Double?
+    public let batteryPowerWatts: Double?
+    public let systemPowerWatts: Double?
+    public let adapterWatts: Int?
+    public let adapterPowerInWatts: Double?
+    public let adapterName: String?
+    public let batteryTemperatureC: Double?
+    public let thermalState: ThermalPressureLevel
+    public let socTemperatureC: Double?
+    public let socMaxTemperatureC: Double?
+    public let fans: [FanSnapshot]
+    public let sensors: [TemperatureSensorReading]
+
+    public static let empty = PowerThermalMetrics(
+        hasBattery: false,
+        chargePercent: 0,
+        chargingState: .desktop,
+        externalConnected: true,
+        isCharging: false,
+        isFullyCharged: false,
+        timeRemainingMinutes: nil,
+        cycleCount: nil,
+        designCycleCount: nil,
+        healthPercent: nil,
+        nominalCapacitymAh: nil,
+        designCapacitymAh: nil,
+        voltageVolts: nil,
+        amperageAmps: nil,
+        batteryPowerWatts: nil,
+        systemPowerWatts: nil,
+        adapterWatts: nil,
+        adapterPowerInWatts: nil,
+        adapterName: nil,
+        batteryTemperatureC: nil,
+        thermalState: .nominal,
+        socTemperatureC: nil,
+        socMaxTemperatureC: nil,
+        fans: [],
+        sensors: []
+    )
+
+    public init(
+        hasBattery: Bool,
+        chargePercent: Double,
+        chargingState: BatteryChargingState,
+        externalConnected: Bool,
+        isCharging: Bool,
+        isFullyCharged: Bool,
+        timeRemainingMinutes: Int?,
+        cycleCount: Int?,
+        designCycleCount: Int?,
+        healthPercent: Double?,
+        nominalCapacitymAh: Int?,
+        designCapacitymAh: Int?,
+        voltageVolts: Double?,
+        amperageAmps: Double?,
+        batteryPowerWatts: Double?,
+        systemPowerWatts: Double?,
+        adapterWatts: Int?,
+        adapterPowerInWatts: Double?,
+        adapterName: String?,
+        batteryTemperatureC: Double?,
+        thermalState: ThermalPressureLevel,
+        socTemperatureC: Double?,
+        socMaxTemperatureC: Double?,
+        fans: [FanSnapshot],
+        sensors: [TemperatureSensorReading]
+    ) {
+        self.hasBattery = hasBattery
+        self.chargePercent = chargePercent
+        self.chargingState = chargingState
+        self.externalConnected = externalConnected
+        self.isCharging = isCharging
+        self.isFullyCharged = isFullyCharged
+        self.timeRemainingMinutes = timeRemainingMinutes
+        self.cycleCount = cycleCount
+        self.designCycleCount = designCycleCount
+        self.healthPercent = healthPercent
+        self.nominalCapacitymAh = nominalCapacitymAh
+        self.designCapacitymAh = designCapacitymAh
+        self.voltageVolts = voltageVolts
+        self.amperageAmps = amperageAmps
+        self.batteryPowerWatts = batteryPowerWatts
+        self.systemPowerWatts = systemPowerWatts
+        self.adapterWatts = adapterWatts
+        self.adapterPowerInWatts = adapterPowerInWatts
+        self.adapterName = adapterName
+        self.batteryTemperatureC = batteryTemperatureC
+        self.thermalState = thermalState
+        self.socTemperatureC = socTemperatureC
+        self.socMaxTemperatureC = socMaxTemperatureC
+        self.fans = fans
+        self.sensors = sensors
+    }
+}
+
+public struct SiliconEnergyMetrics: Sendable, Equatable {
+    public let isAvailable: Bool
+    public let cpuPowerWatts: Double
+    public let gpuPowerWatts: Double
+    public let anePowerWatts: Double
+    public let mediaEnginePowerWatts: Double
+    public let avePowerWatts: Double
+    public let ispPowerWatts: Double
+    public let dramPowerWatts: Double
+    public let totalPackagePowerWatts: Double
+    public let aneActivityPercent: Double
+
+    public var isANEActive: Bool {
+        anePowerWatts >= 0.05
+    }
+
+    public var isMediaEngineActive: Bool {
+        mediaEnginePowerWatts >= 0.05
+    }
+
+    public static let empty = SiliconEnergyMetrics(
+        isAvailable: false,
+        cpuPowerWatts: 0,
+        gpuPowerWatts: 0,
+        anePowerWatts: 0,
+        mediaEnginePowerWatts: 0,
+        avePowerWatts: 0,
+        ispPowerWatts: 0,
+        dramPowerWatts: 0,
+        totalPackagePowerWatts: 0,
+        aneActivityPercent: 0
+    )
+
+    public init(
+        isAvailable: Bool,
+        cpuPowerWatts: Double,
+        gpuPowerWatts: Double,
+        anePowerWatts: Double,
+        mediaEnginePowerWatts: Double,
+        avePowerWatts: Double,
+        ispPowerWatts: Double,
+        dramPowerWatts: Double,
+        totalPackagePowerWatts: Double,
+        aneActivityPercent: Double
+    ) {
+        self.isAvailable = isAvailable
+        self.cpuPowerWatts = cpuPowerWatts
+        self.gpuPowerWatts = gpuPowerWatts
+        self.anePowerWatts = anePowerWatts
+        self.mediaEnginePowerWatts = mediaEnginePowerWatts
+        self.avePowerWatts = avePowerWatts
+        self.ispPowerWatts = ispPowerWatts
+        self.dramPowerWatts = dramPowerWatts
+        self.totalPackagePowerWatts = totalPackagePowerWatts
+        self.aneActivityPercent = aneActivityPercent
+    }
+}

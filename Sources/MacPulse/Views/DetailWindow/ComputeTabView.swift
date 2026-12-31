@@ -16,6 +16,10 @@ struct ComputeTabView: View {
 
             CPUCoreGridCard(appState: appState)
             GPUCard(appState: appState)
+            SiliconEnginesCard(
+                siliconEnergy: appState.siliconEnergy,
+                aneHistory: appState.anePowerHistory
+            )
             TopProcessesCard(appState: appState)
         }
     }

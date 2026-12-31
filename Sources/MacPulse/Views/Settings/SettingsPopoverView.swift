@@ -16,6 +16,8 @@ struct SettingsPopoverView: View {
                 Toggle("Uso de GPU (%)", isOn: $appState.menuBarConfig.showGPU)
                 Toggle("Memoria RAM (%)", isOn: $appState.menuBarConfig.showMemory)
                 Toggle("Almacenamiento principal (%)", isOn: $appState.menuBarConfig.showDisk)
+                Toggle("Consumo energético (W)", isOn: $appState.menuBarConfig.showPower)
+                Toggle("Batería (%)", isOn: $appState.menuBarConfig.showBattery)
             }
             .toggleStyle(.switch)
             .controlSize(.mini)
