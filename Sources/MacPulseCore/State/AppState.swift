@@ -406,7 +406,7 @@ public final class AppState {
     public var networkSpeedUnit: NetworkSpeedUnit {
         didSet {
             guard networkSpeedUnit != oldValue else { return }
-            UserDefaults.standard.set(networkSpeedUnit.rawValue, forKey: DefaultsKey.networkSpeedUnit)
+            defaults.set(networkSpeedUnit.rawValue, forKey: DefaultsKey.networkSpeedUnit)
             notifyMenuBarIfNeeded(force: true)
         }
     }
@@ -471,9 +471,11 @@ public final class AppState {
     public var scanError: String?
 
     // MARK: - Inicio automático, actualizaciones y control remoto TV
-    public let launchAtLogin = LaunchAtLoginController()
-    public let updater = UpdateController()
-    public let tvRemote = TVRemoteController()
+    public let launchAtLogin: LaunchAtLoginController
+    public let updater: UpdateController
+    public let tvRemote: TVRemoteController
+
+    @ObservationIgnored private let defaults: UserDefaults
 
     // MARK: - Callback para actualizar el NSStatusItem sin polling extra
     @ObservationIgnored public var onMenuBarNeedsUpdate: (() -> Void)?
@@ -665,9 +667,13 @@ public final class AppState {
         static let networkSpeedUnit = "macpulse.network.speedUnit"
     }
 
-    public init() {
-        self.menuBarConfig = Self.loadMenuBarConfig()
-        self.networkSpeedUnit = Self.loadNetworkSpeedUnit()
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.launchAtLogin = LaunchAtLoginController()
+        self.updater = UpdateController(defaults: defaults)
+        self.tvRemote = TVRemoteController(defaults: defaults)
+        self.menuBarConfig = Self.loadMenuBarConfig(from: defaults)
+        self.networkSpeedUnit = Self.loadNetworkSpeedUnit(from: defaults)
         observeWorkspaceEvents()
         syncSamplingPlan()
     }
@@ -1441,8 +1447,8 @@ public final class AppState {
         workspaceObservers.removeAll()
     }
 
-    private static func loadNetworkSpeedUnit() -> NetworkSpeedUnit {
-        guard let raw = UserDefaults.standard.string(forKey: DefaultsKey.networkSpeedUnit),
+    private static func loadNetworkSpeedUnit(from defaults: UserDefaults) -> NetworkSpeedUnit {
+        guard let raw = defaults.string(forKey: DefaultsKey.networkSpeedUnit),
             let unit = NetworkSpeedUnit(rawValue: raw)
         else {
             return .bytes
@@ -1450,8 +1456,7 @@ public final class AppState {
         return unit
     }
 
-    private static func loadMenuBarConfig() -> MenuBarConfig {
-        let defaults = UserDefaults.standard
+    private static func loadMenuBarConfig(from defaults: UserDefaults) -> MenuBarConfig {
         let hasSaved = defaults.object(forKey: DefaultsKey.showNetwork) != nil
         if !hasSaved {
             return MenuBarConfig(showNetwork: true, showCPU: false, showGPU: false, showMemory: false, showDisk: false)
@@ -1466,7 +1471,6 @@ public final class AppState {
     }
 
     private func saveMenuBarConfig() {
-        let defaults = UserDefaults.standard
         defaults.set(menuBarConfig.showNetwork, forKey: DefaultsKey.showNetwork)
         defaults.set(menuBarConfig.showCPU, forKey: DefaultsKey.showCPU)
         defaults.set(menuBarConfig.showGPU, forKey: DefaultsKey.showGPU)

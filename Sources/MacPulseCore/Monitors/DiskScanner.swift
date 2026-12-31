@@ -302,7 +302,7 @@ public final class DiskScanner: Sendable {
         let budget = WorkerBudget(maxWorkers: Self.maxConcurrency)
         let bufferPool = BufferPool(bufferSize: Self.bulkBufferSize)
 
-        return try await Task.detached(priority: .utility) {
+        let worker = Task.detached(priority: .utility) {
             let rootNode =
                 try await Self.scanDirectory(
                     path: rootPath,
@@ -342,7 +342,13 @@ public final class DiskScanner: Sendable {
                 skippedProtectedCount: totals.skipped,
                 durationSeconds: duration
             )
-        }.value
+        }
+
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     // MARK: - Recorrido paralelo acotado (profundidad 0..<5)

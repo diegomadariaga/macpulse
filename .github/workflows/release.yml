@@ -55,13 +55,52 @@ jobs:
       - name: Run tests
         run: ./scripts/run_tests.sh
 
+      - name: Import Developer ID certificate (if configured)
+        env:
+          DEVELOPER_ID_CERT_P12_BASE64: ${{ secrets.DEVELOPER_ID_CERT_P12_BASE64 }}
+          DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${DEVELOPER_ID_CERT_P12_BASE64}" || -z "${DEVELOPER_ID_CERT_PASSWORD}" ]]; then
+            echo "No Developer ID certificate secrets configured; using ad-hoc signing."
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/macpulse-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+          printf '%s' "$DEVELOPER_ID_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$DEVELOPER_ID_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          rm -f "$CERT_PATH"
+
       - name: Build MacPulse.app and package artifacts
+        env:
+          CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY || '-' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          ED25519_PRIVATE_KEY: ${{ secrets.ED25519_PRIVATE_KEY }}
+          UPDATE_SIGNING_PUBLIC_KEY: ${{ secrets.UPDATE_SIGNING_PUBLIC_KEY }}
         run: ./scripts/release.sh "${{ needs.release-please.outputs.version }}" --dry-run --skip-tests
+
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/macpulse-signing.keychain-db"
+          if [[ -f "$KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -f "$RUNNER_TEMP/developer-id.p12"
 
       - name: Upload assets and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
+          IS_SIGNED: ${{ secrets.CODESIGN_IDENTITY != '' }}
         run: |
           set -euo pipefail
 
@@ -76,19 +115,43 @@ jobs:
             sleep 2
           done
 
-          gh release upload "$TAG" \
-            dist/MacPulse.dmg \
-            dist/MacPulse.dmg.sha256 \
-            dist/MacPulse.zip \
-            dist/MacPulse.zip.sha256 \
-            --clobber
+          ASSETS=(
+            dist/MacPulse.dmg
+            dist/MacPulse.dmg.sha256
+            dist/MacPulse.zip
+            dist/MacPulse.zip.sha256
+          )
+          for optional in dist/MacPulse.dmg.sig dist/MacPulse.zip.sig dist/macpulse.rb; do
+            if [[ -f "$optional" ]]; then
+              ASSETS+=("$optional")
+            fi
+          done
+
+          gh release upload "$TAG" "${ASSETS[@]}" --clobber
 
           EXISTING_BODY="$(gh release view "$TAG" --json body --jq '.body')"
           SHA256="$(awk '{print $1}' dist/MacPulse.dmg.sha256)"
           ZIP_SHA256="$(awk '{print $1}' dist/MacPulse.zip.sha256)"
 
           printf '%s\n' "$EXISTING_BODY" > /tmp/release-notes.md
-          cat >> /tmp/release-notes.md <<EOF
+          if [[ "$IS_SIGNED" == "true" ]]; then
+            cat >> /tmp/release-notes.md <<EOF
+
+          ---
+
+          ## Installation
+
+          1. Download **MacPulse.dmg** below.
+          2. Open the DMG and drag **MacPulse.app** into **Applications**.
+
+          ### Checksums (SHA-256)
+          \`\`\`
+          ${SHA256}  MacPulse.dmg
+          ${ZIP_SHA256}  MacPulse.zip
+          \`\`\`
+          EOF
+          else
+            cat >> /tmp/release-notes.md <<EOF
 
           ---
 
@@ -108,8 +171,35 @@ jobs:
           ${ZIP_SHA256}  MacPulse.zip
           \`\`\`
           EOF
+          fi
 
           gh release edit "$TAG" \
             --title "MacPulse ${TAG}" \
             --notes-file /tmp/release-notes.md \
             --draft=false
+
+      - name: Update Homebrew Tap Cask (if configured)
+        env:
+          HOMEBREW_TAP_REPO: ${{ secrets.HOMEBREW_TAP_REPO }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${HOMEBREW_TAP_REPO}" || -z "${HOMEBREW_TAP_TOKEN}" || ! -f dist/macpulse.rb ]]; then
+            echo "Homebrew tap secrets not configured; skipping tap update."
+            exit 0
+          fi
+          TAP_DIR="$RUNNER_TEMP/homebrew-tap"
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" "$TAP_DIR"
+          mkdir -p "$TAP_DIR/Casks"
+          cp dist/macpulse.rb "$TAP_DIR/Casks/macpulse.rb"
+          cd "$TAP_DIR"
+          if git diff --quiet Casks/macpulse.rb; then
+            echo "Cask already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/macpulse.rb
+          git commit -m "chore: update macpulse cask to ${TAG}"
+          git push origin HEAD

@@ -382,6 +382,260 @@ final class UpdateTests: XCTestCase {
         }
         XCTAssertEqual(promptCount, 1, "Un chequeo iniciado por el usuario sí debe invocar onPromptUserForUpdate")
     }
+
+    func testParseGitHubReleaseExtractsOptionalSignatureURL() throws {
+        let json = """
+            {
+              "tag_name": "v1.6.0",
+              "name": "MacPulse v1.6.0",
+              "body": "Firmado",
+              "html_url": "https://github.com/diegomadariaga/macpulse/releases/tag/v1.6.0",
+              "draft": false,
+              "assets": [
+                {
+                  "name": "MacPulse.zip",
+                  "browser_download_url": "https://example.com/MacPulse.zip"
+                },
+                {
+                  "name": "MacPulse.zip.sha256",
+                  "browser_download_url": "https://example.com/MacPulse.zip.sha256"
+                },
+                {
+                  "name": "MacPulse.zip.sig",
+                  "browser_download_url": "https://example.com/MacPulse.zip.sig"
+                }
+              ]
+            }
+            """
+        let release = try UpdateService.parseGitHubReleaseJSON(Data(json.utf8))
+        XCTAssertEqual(release.sha256URL?.absoluteString, "https://example.com/MacPulse.zip.sha256")
+        XCTAssertEqual(release.signatureURL?.absoluteString, "https://example.com/MacPulse.zip.sig")
+    }
+
+    func testEd25519SignatureVerificationAcceptsValidAndRejectsTampered() throws {
+        let privateKey = Curve25519.Signing.PrivateKey()
+        let publicKeyBase64 = privateKey.publicKey.rawRepresentation.base64EncodedString()
+        let payload = Data("macpulse-update-payload".utf8)
+        let signature = try privateKey.signature(for: payload)
+
+        // Firma en Base64 UTF-8 y en binario crudo deben ser válidas
+        XCTAssertNoThrow(
+            try UpdateService.verifyEd25519SignatureData(
+                Data((signature.base64EncodedString() + "\n").utf8),
+                for: payload,
+                publicKeyBase64: publicKeyBase64
+            )
+        )
+        XCTAssertNoThrow(
+            try UpdateService.verifyEd25519SignatureData(
+                signature,
+                for: payload,
+                publicKeyBase64: publicKeyBase64
+            )
+        )
+
+        // Payload alterado debe fallar con invalidSignature
+        XCTAssertThrowsError(
+            try UpdateService.verifyEd25519SignatureData(
+                Data(signature.base64EncodedString().utf8),
+                for: Data("tampered-payload".utf8),
+                publicKeyBase64: publicKeyBase64
+            )
+        ) { error in
+            XCTAssertEqual(error as? UpdateError, .invalidSignature)
+        }
+    }
+
+    func testValidateExtractedAppBundleVerifiesCodeSignature() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+            .appendingPathComponent("macpulse-codesign-test-\(UUID().uuidString)", isDirectory: true)
+        let appURL = tempDir.appendingPathComponent("MacPulse.app", isDirectory: true)
+        let macOSDir = appURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        try fm.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+        let execURL = macOSDir.appendingPathComponent("MacPulse")
+        try "#!/bin/sh\nexit 0\n".write(to: execURL, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: execURL.path)
+
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": UpdateService.expectedBundleIdentifier,
+            "CFBundleExecutable": "MacPulse",
+            "CFBundleName": "MacPulse",
+            "CFBundlePackageType": "APPL",
+            "CFBundleShortVersionString": "1.0.0"
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: appURL.appendingPathComponent("Contents/Info.plist"))
+
+        // Sin firmar -> debe lanzar invalidCodeSignature
+        XCTAssertThrowsError(try UpdateService.validateExtractedAppBundle(at: appURL)) { error in
+            guard case .invalidCodeSignature? = error as? UpdateError else {
+                XCTFail("Se esperaba invalidCodeSignature, obtenido: \(error)")
+                return
+            }
+        }
+
+        // Firmado ad-hoc -> debe pasar
+        try UpdateService.runProcess("/usr/bin/codesign", arguments: ["--force", "--deep", "--sign", "-", appURL.path])
+        XCTAssertNoThrow(try UpdateService.validateExtractedAppBundle(at: appURL))
+
+        // Modificar binario después de firmar -> debe fallar
+        try "#!/bin/sh\necho tampered\n".write(to: execURL, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try UpdateService.validateExtractedAppBundle(at: appURL)) { error in
+            guard case .invalidCodeSignature? = error as? UpdateError else {
+                XCTFail("Se esperaba invalidCodeSignature tras alteración, obtenido: \(error)")
+                return
+            }
+        }
+    }
+
+    func testRunProcessDrainsLargeStderrWithoutDeadlockAndEnforcesTimeout() throws {
+        // Escribir >128 KB en stderr (doble del buffer de pipe POSIX en macOS) y salir con código 1
+        XCTAssertThrowsError(
+            try UpdateService.runProcess(
+                "/bin/sh",
+                arguments: ["-c", "dd if=/dev/zero bs=1024 count=160 2>/dev/null | tr '\\0' 'E' >&2; exit 1"],
+                timeout: 5.0
+            )
+        ) { error in
+            guard case .extractionFailed(let detail)? = error as? UpdateError else {
+                XCTFail("Se esperaba extractionFailed, obtenido: \(error)")
+                return
+            }
+            XCTAssertTrue(detail.hasPrefix("EEEE"))
+        }
+
+        // Timeout defensivo sobre proceso colgado
+        let start = Date()
+        XCTAssertThrowsError(
+            try UpdateService.runProcess("/bin/sleep", arguments: ["5"], timeout: 0.2)
+        ) { error in
+            guard case .extractionFailed(let detail)? = error as? UpdateError else {
+                XCTFail("Se esperaba extractionFailed por timeout, obtenido: \(error)")
+                return
+            }
+            XCTAssertTrue(detail.contains("Tiempo de espera agotado"))
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3.0)
+    }
+
+    func testFetchLatestReleaseConditionalUsesETagAndHandles304AndCorruptCache() async throws {
+        let releaseJSON = """
+            {
+              "tag_name": "v2.5.0",
+              "name": "MacPulse v2.5.0",
+              "body": "ETag test",
+              "html_url": "https://github.com/diegomadariaga/macpulse/releases/tag/v2.5.0",
+              "draft": false,
+              "assets": [
+                {
+                  "name": "MacPulse.zip",
+                  "browser_download_url": "https://example.test/MacPulse.zip"
+                },
+                {
+                  "name": "MacPulse.zip.sha256",
+                  "browser_download_url": "https://example.test/MacPulse.zip.sha256"
+                }
+              ]
+            }
+            """
+        let payloadData = Data(releaseJSON.utf8)
+
+        ConditionalETagStubProtocol.configure(payload: payloadData, etag: "\"abc-123\"")
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ConditionalETagStubProtocol.self]
+        let service = UpdateService(session: URLSession(configuration: config), signingPublicKeyBase64: nil)
+
+        // 1. Primera consulta sin ETag -> 200 OK
+        let first = try await service.fetchLatestReleaseConditional(
+            currentVersion: "1.5.0",
+            etag: nil,
+            cachedPayload: nil
+        )
+        XCTAssertFalse(first.wasNotModified)
+        XCTAssertEqual(first.etag, "\"abc-123\"")
+        XCTAssertEqual(first.release.tagName, "v2.5.0")
+
+        // 2. Segunda consulta con ETag -> 304 Not Modified usando caché local
+        let second = try await service.fetchLatestReleaseConditional(
+            currentVersion: "1.5.0",
+            etag: first.etag,
+            cachedPayload: first.rawPayload
+        )
+        XCTAssertTrue(second.wasNotModified)
+        XCTAssertEqual(second.release.tagName, "v2.5.0")
+        XCTAssertEqual(ConditionalETagStubProtocol.seenIfNoneMatchHeaders.last ?? nil, "\"abc-123\"")
+
+        // 3. Si la caché está corrupta y el servidor responde 304 -> reintenta sin If-None-Match y recupera 200 OK
+        let third = try await service.fetchLatestReleaseConditional(
+            currentVersion: "1.5.0",
+            etag: "\"abc-123\"",
+            cachedPayload: Data("corrupt-json".utf8)
+        )
+        XCTAssertFalse(third.wasNotModified)
+        XCTAssertEqual(third.release.tagName, "v2.5.0")
+        XCTAssertEqual(ConditionalETagStubProtocol.seenIfNoneMatchHeaders.last ?? "present", nil)
+    }
+}
+
+private final class ConditionalETagStubProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var stubPayload = Data()
+    private nonisolated(unsafe) static var stubETag = ""
+    private nonisolated(unsafe) static var headers: [String?] = []
+
+    static func configure(payload: Data, etag: String) {
+        lock.withLock {
+            stubPayload = payload
+            stubETag = etag
+            headers = []
+        }
+    }
+
+    static var seenIfNoneMatchHeaders: [String?] {
+        lock.withLock { headers }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        let ifNoneMatch = request.value(forHTTPHeaderField: "If-None-Match")
+        let (payload, etag) = Self.lock.withLock { () -> (Data, String) in
+            Self.headers.append(ifNoneMatch)
+            return (Self.stubPayload, Self.stubETag)
+        }
+
+        if ifNoneMatch == etag {
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 304,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["ETag": etag]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+
+        let response = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: [
+                "Content-Type": "application/json",
+                "ETag": etag
+            ]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: payload)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 private final class ProgressRecorder: @unchecked Sendable {

@@ -102,10 +102,11 @@ cd macpulse
 
 ## Privacidad y seguridad
 
-- **100% local** — Sin telemetría, analíticas ni conexiones salientes.
+- **Cero telemetría ni analíticas** — Nunca recopila métricas de uso, reportes de errores ni identificadores personales.
+- **Actividad de red mínima y transparente** — La única conexión saliente a Internet es la comprobación opcional de nuevas versiones contra GitHub Releases (`api.github.com`), desactivable desde los ajustes del popover. Las actualizaciones descargadas exigen un checksum SHA-256 válido, verificación opcional de firma Ed25519 (cuando el build incluye clave pública) y `codesign --verify --deep --strict` antes de instalarse. Cuando el control remoto de Android TV / Google TV está activado, MacPulse se comunica únicamente dentro de tu red local (LAN).
 - **Monitoreo de procesos de solo lectura** — Consulta el uso de CPU/RAM sin cerrar ni modificar procesos.
 - **Limpieza segura** — El escáner de carpetas solo se ejecuta bajo demanda y envía los elementos borrados a la Papelera de macOS.
-- Incluye el manifiesto estándar [`PrivacyInfo.xcprivacy`](Sources/MacPulse/Resources/PrivacyInfo.xcprivacy).
+- Incluye el manifiesto estándar [`PrivacyInfo.xcprivacy`](Sources/MacPulse/Resources/PrivacyInfo.xcprivacy) con las declaraciones de `UserDefaults`, `DiskSpace` y `FileTimestamp`.
 
 ---
 
