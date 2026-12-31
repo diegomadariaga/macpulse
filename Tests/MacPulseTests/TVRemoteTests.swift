@@ -800,6 +800,39 @@ final class TVRemoteTests: XCTestCase {
     // MARK: - Default activado, persistencia y grace period
 
     @MainActor
+    func testThemeDefaultsToSiriTactileAndPersistsChanges() {
+        XCTAssertEqual(TVRemoteTheme.default, .siriTactile)
+        XCTAssertEqual(
+            TVRemoteTheme.allCases,
+            [.siriTactile, .controlCenter, .bentoMedia, .minimalPro]
+        )
+        for theme in TVRemoteTheme.allCases {
+            XCTAssertFalse(theme.displayName.isEmpty)
+            XCTAssertFalse(theme.subtitle.isEmpty)
+            XCTAssertFalse(theme.symbolName.isEmpty)
+        }
+
+        let (defaults, suite) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let controller = TVRemoteController(defaults: defaults, gracePeriodSeconds: 0.1)
+        defer { controller.stop() }
+        XCTAssertEqual(controller.theme, .siriTactile)
+
+        controller.theme = .minimalPro
+        XCTAssertEqual(defaults.string(forKey: TVRemoteController.DefaultsKey.theme), "minimalPro")
+
+        let reloaded = TVRemoteController(defaults: defaults, gracePeriodSeconds: 0.1)
+        defer { reloaded.stop() }
+        XCTAssertEqual(reloaded.theme, .minimalPro)
+
+        defaults.set("tema_invalido", forKey: TVRemoteController.DefaultsKey.theme)
+        let fallback = TVRemoteController(defaults: defaults, gracePeriodSeconds: 0.1)
+        defer { fallback.stop() }
+        XCTAssertEqual(fallback.theme, .siriTactile)
+    }
+
+    @MainActor
     func testEnabledByDefaultAndMakesNoConnectionsWithoutDevices() {
         let (defaults, suite) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

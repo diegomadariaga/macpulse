@@ -135,6 +135,27 @@ private struct TVRemoteSettingsSection: View {
                 .controlSize(.mini)
                 .font(.callout)
 
+            if tvRemote.isEnabled {
+                HStack(spacing: 8) {
+                    Text("Tema del mando")
+                        .font(.callout)
+                    Spacer(minLength: 4)
+                    Picker("", selection: $tvRemote.theme) {
+                        ForEach(TVRemoteTheme.allCases) { theme in
+                            Text(theme.displayName).tag(theme)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .controlSize(.small)
+                }
+
+                Text(tvRemote.theme.subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Text(
                 tvRemote.isEnabled
                     ? "Muestra la tarjeta de mando en el popover y la pestaña TV en Detalle. Se conecta solo al abrir la interfaz."

@@ -1,5 +1,43 @@
 import Foundation
 
+public enum TVRemoteTheme: String, CaseIterable, Identifiable, Codable, Sendable {
+    case siriTactile
+    case controlCenter
+    case bentoMedia
+    case minimalPro
+
+    public static let `default`: TVRemoteTheme = .siriTactile
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .siriTactile: return "Siri Remote Táctil"
+        case .controlCenter: return "Control Center"
+        case .bentoMedia: return "Bento Media Deck"
+        case .minimalPro: return "Minimal Pro"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .siriTactile: return "Mando físico vertical con clickpad cóncavo y rockers"
+        case .controlCenter: return "Módulos cápsula nativos macOS y barra de volumen"
+        case .bentoMedia: return "Hero Ahora en TV, cruz direccional y apps en 1 clic"
+        case .minimalPro: return "Toolbar unificada, divisores finos y atajos ⌘1–⌘4"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .siriTactile: return "appletvremote.gen4.fill"
+        case .controlCenter: return "switch.2"
+        case .bentoMedia: return "rectangle.grid.2x2.fill"
+        case .minimalPro: return "rectangle.split.3x1.fill"
+        }
+    }
+}
+
 public struct TVAppShortcut: Identifiable, Codable, Equatable, Sendable {
     public var id: String
     public var name: String

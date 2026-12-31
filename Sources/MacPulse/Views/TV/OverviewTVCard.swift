@@ -31,12 +31,17 @@ struct OverviewTVCard: View {
             } else {
                 HStack(spacing: 8) {
                     TVStatusDot(state: tvRemote.connectionState)
-                    Text(tvRemote.liveStatus.currentAppDisplayName ?? tvRemote.selectedDevice?.host ?? "—")
-                        .font(.title3.weight(.semibold))
-                        .lineLimit(1)
+                    Text(
+                        tvRemote.liveStatus.currentAppDisplayName
+                            ?? tvRemote.selectedDevice?.model
+                            ?? tvRemote.connectionState.statusLabel
+                    )
+                    .font(.title3.weight(.semibold))
+                    .lineLimit(1)
+                    .help(tvRemote.deviceInfoTooltip)
                     Spacer()
-                    if let vol = tvRemote.liveStatus.volumeLevel {
-                        Text(tvRemote.liveStatus.isMuted == true ? "Mute" : "Vol \(vol)")
+                    if let volumeText = tvRemote.volumeShortText {
+                        Text(volumeText)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()

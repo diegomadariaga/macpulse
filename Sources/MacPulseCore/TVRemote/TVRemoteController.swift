@@ -6,8 +6,16 @@ import Observation
 public final class TVRemoteController {
     public enum DefaultsKey {
         public static let isEnabled = "macpulse.tv.enabled"
+        public static let theme = "macpulse.tv.theme"
         public static let devices = "macpulse.tv.devices"
         public static let selectedDeviceID = "macpulse.tv.selectedDeviceID"
+    }
+
+    public var theme: TVRemoteTheme {
+        didSet {
+            guard theme != oldValue else { return }
+            defaults.set(theme.rawValue, forKey: DefaultsKey.theme)
+        }
     }
 
     public var isEnabled: Bool {
@@ -90,6 +98,13 @@ public final class TVRemoteController {
             self.isEnabled = true
         } else {
             self.isEnabled = defaults.bool(forKey: DefaultsKey.isEnabled)
+        }
+        if let rawTheme = defaults.string(forKey: DefaultsKey.theme),
+            let savedTheme = TVRemoteTheme(rawValue: rawTheme)
+        {
+            self.theme = savedTheme
+        } else {
+            self.theme = .default
         }
         self.devices = Self.loadDevices(from: defaults)
         if let rawID = defaults.string(forKey: DefaultsKey.selectedDeviceID),
