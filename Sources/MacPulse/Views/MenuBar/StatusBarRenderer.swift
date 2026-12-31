@@ -96,38 +96,43 @@ enum StatusBarRenderer {
         columns.reserveCapacity(5)
 
         if config.showNetwork {
-            columns.append(Column(
-                kind: .network(
-                    down: Formatting.compactSpeed(appState.network.downloadBytesPerSec, unit: appState.networkSpeedUnit),
-                    up: Formatting.compactSpeed(appState.network.uploadBytesPerSec, unit: appState.networkSpeedUnit)
-                ),
-                width: networkColumnWidth
-            ))
+            columns.append(
+                Column(
+                    kind: .network(
+                        down: Formatting.compactSpeed(appState.network.downloadBytesPerSec, unit: appState.networkSpeedUnit),
+                        up: Formatting.compactSpeed(appState.network.uploadBytesPerSec, unit: appState.networkSpeedUnit)
+                    ),
+                    width: networkColumnWidth
+                ))
         }
         if config.showCPU {
-            columns.append(Column(
-                kind: .metric(label: "CPU", value: Formatting.percent(appState.cpu.totalUsage)),
-                width: metricColumnWidth
-            ))
+            columns.append(
+                Column(
+                    kind: .metric(label: "CPU", value: Formatting.percent(appState.cpu.totalUsage)),
+                    width: metricColumnWidth
+                ))
         }
         if config.showGPU {
-            columns.append(Column(
-                kind: .metric(label: "GPU", value: Formatting.percent(appState.gpu.deviceUtilization)),
-                width: metricColumnWidth
-            ))
+            columns.append(
+                Column(
+                    kind: .metric(label: "GPU", value: Formatting.percent(appState.gpu.deviceUtilization)),
+                    width: metricColumnWidth
+                ))
         }
         if config.showMemory {
-            columns.append(Column(
-                kind: .metric(label: "RAM", value: Formatting.percent(appState.memory.usagePercent)),
-                width: metricColumnWidth
-            ))
+            columns.append(
+                Column(
+                    kind: .metric(label: "RAM", value: Formatting.percent(appState.memory.usagePercent)),
+                    width: metricColumnWidth
+                ))
         }
         if config.showDisk {
             let diskPct = appState.storage.rootVolume.map { Formatting.percent($0.usagePercent) } ?? "—"
-            columns.append(Column(
-                kind: .metric(label: "SSD", value: diskPct),
-                width: metricColumnWidth
-            ))
+            columns.append(
+                Column(
+                    kind: .metric(label: "SSD", value: diskPct),
+                    width: metricColumnWidth
+                ))
         }
 
         guard !columns.isEmpty else {
@@ -144,7 +149,8 @@ enum StatusBarRenderer {
             return .unchanged
         }
 
-        let columnsWidth = columns.reduce(CGFloat(0)) { $0 + $1.width }
+        let columnsWidth =
+            columns.reduce(CGFloat(0)) { $0 + $1.width }
             + CGFloat(max(0, columns.count - 1)) * columnSpacing
         let totalWidth = ceil(columnsWidth + horizontalPadding * 2)
         let size = NSSize(width: totalWidth, height: height)
@@ -164,18 +170,20 @@ enum StatusBarRenderer {
         let pixelWidth = max(1, Int(ceil(size.width * scale)))
         let pixelHeight = max(1, Int(ceil(size.height * scale)))
 
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pixelWidth,
-            pixelsHigh: pixelHeight,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
+        guard
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pixelWidth,
+                pixelsHigh: pixelHeight,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            )
+        else {
             return nil
         }
         rep.size = size
