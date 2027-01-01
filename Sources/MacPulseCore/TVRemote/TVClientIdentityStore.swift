@@ -390,21 +390,28 @@ public final class TVClientIdentityStore: @unchecked Sendable {
             throw TVRemoteError.identityCreationFailed("SecKeychainSetSettings falló (\(settingsStatus))")
         }
 
-        // Importar llave privada RSA PKCS#1 en el keychain efímero
+        // Importar llave privada RSA PKCS#1 en el keychain efímero con ACL permisiva
+        // (applicationList = nil, sin confirmación) para que securityd nunca muestre
+        // el diálogo "wants to sign using key 'Imported Private Key'" en builds ad-hoc.
+        let keyAccess = try makePermissiveKeychainAccess(description: "MacPulse TV Identity")
         var importFormat = SecExternalFormat.formatOpenSSL
         var itemType = SecExternalItemType.itemTypePrivateKey
         var params = SecItemImportExportKeyParameters()
+        params.version = UInt32(SEC_KEY_IMPORT_EXPORT_PARAMS_VERSION)
         var importedItems: CFArray?
-        let keyImportStatus = SecItemImport(
-            privateKeyDER as CFData,
-            "key.der" as CFString,
-            &importFormat,
-            &itemType,
-            [],
-            &params,
-            keychain,
-            &importedItems
-        )
+        let keyImportStatus: OSStatus = withExtendedLifetime(keyAccess) {
+            params.accessRef = Unmanaged.passUnretained(keyAccess)
+            return SecItemImport(
+                privateKeyDER as CFData,
+                "key.der" as CFString,
+                &importFormat,
+                &itemType,
+                [],
+                &params,
+                keychain,
+                &importedItems
+            )
+        }
         guard keyImportStatus == errSecSuccess else {
             throw TVRemoteError.identityCreationFailed("SecItemImport(key) falló (\(keyImportStatus))")
         }
@@ -523,6 +530,34 @@ public final class TVClientIdentityStore: @unchecked Sendable {
     @available(macOS, deprecated: 10.10)
     private static func deleteTemporaryKeychain(_ keychain: SecKeychain) {
         _ = SecKeychainDelete(keychain)
+    }
+
+    @available(macOS, deprecated: 10.10)
+    private static func makePermissiveKeychainAccess(description: String) throws -> SecAccess {
+        var access: SecAccess?
+        let createStatus = SecAccessCreate(description as CFString, [] as CFArray, &access)
+        guard createStatus == errSecSuccess, let access else {
+            throw TVRemoteError.identityCreationFailed("SecAccessCreate falló (\(createStatus))")
+        }
+
+        var aclList: CFArray?
+        let listStatus = SecAccessCopyACLList(access, &aclList)
+        guard listStatus == errSecSuccess, let acls = aclList as? [SecACL] else {
+            throw TVRemoteError.identityCreationFailed("SecAccessCopyACLList falló (\(listStatus))")
+        }
+
+        for acl in acls {
+            let auths = (SecACLCopyAuthorizations(acl) as? [String]) ?? []
+            if auths.contains(kSecACLAuthorizationChangeACL as String) {
+                continue
+            }
+            let setStatus = SecACLSetContents(acl, nil, description as CFString, [])
+            guard setStatus == errSecSuccess else {
+                throw TVRemoteError.identityCreationFailed("SecACLSetContents falló (\(setStatus))")
+            }
+        }
+
+        return access
     }
 
     @available(macOS, deprecated: 10.10)

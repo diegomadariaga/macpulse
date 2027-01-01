@@ -286,6 +286,54 @@ final class TVRemoteTests: XCTestCase {
         listener.cancel()
     }
 
+    @available(macOS, deprecated: 10.10)
+    func testEphemeralKeychainPrivateKeyHasPermissiveSigningACL() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("macpulse-tv-acl-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = TVClientIdentityStore(directoryURL: tempDir)
+        let loaded = try store.loadOrCreateIdentity()
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+            kSecMatchSearchList as String: [loaded.ephemeralKeychainRef],
+            kSecReturnRef as String: true
+        ]
+        var itemRef: CFTypeRef?
+        let copyStatus = SecItemCopyMatching(query as CFDictionary, &itemRef)
+        XCTAssertEqual(copyStatus, errSecSuccess)
+        guard let itemRef else {
+            return XCTFail("No se encontró la llave privada en el keychain efímero")
+        }
+
+        let keychainItem = itemRef as! SecKeychainItem
+        var access: SecAccess?
+        XCTAssertEqual(SecKeychainItemCopyAccess(keychainItem, &access), errSecSuccess)
+        guard let access else {
+            return XCTFail("SecKeychainItemCopyAccess devolvió nil")
+        }
+
+        var aclList: CFArray?
+        XCTAssertEqual(SecAccessCopyACLList(access, &aclList), errSecSuccess)
+        let acls = (aclList as? [SecACL]) ?? []
+        var checkedSignACL = false
+        for acl in acls {
+            let auths = (SecACLCopyAuthorizations(acl) as? [String]) ?? []
+            if auths.contains(kSecACLAuthorizationSign as String) {
+                var appList: CFArray?
+                var desc: CFString?
+                var prompt: SecKeychainPromptSelector = []
+                XCTAssertEqual(SecACLCopyContents(acl, &appList, &desc, &prompt), errSecSuccess)
+                XCTAssertNil(appList, "La ACL de firma debe permitir acceso sin prompt (applicationList == nil)")
+                XCTAssertEqual(prompt, [], "La ACL de firma no debe exigir confirmación del usuario")
+                checkedSignACL = true
+            }
+        }
+        XCTAssertTrue(checkedSignACL, "Debe existir una ACL con kSecACLAuthorizationSign")
+    }
+
     func testCleanupOrphanedKeychainsRemovesDeadPIDsAndOldLegacyOnly() throws {
         let baseDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("macpulse-tv-orphan-test-\(UUID().uuidString)", isDirectory: true)
