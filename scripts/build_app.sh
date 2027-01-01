@@ -12,9 +12,14 @@ BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 DIRECT_DIR="$ROOT_DIR/.build/direct"
 INSTALL_TO_APPLICATIONS=false
+BUILD_CONFIG="release"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --debug)
+            BUILD_CONFIG="debug"
+            shift
+            ;;
         --install)
             INSTALL_TO_APPLICATIONS=true
             shift
@@ -36,24 +41,24 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         *)
-            echo "Uso: $0 [--install] [--version X.Y.Z] [--build-number N]"
+            echo "Uso: $0 [--debug] [--install] [--version X.Y.Z] [--build-number N]"
             exit 1
             ;;
     esac
 done
 
-echo "→ Compilando $APP_NAME en modo release (Apple Silicon, Swift 6)..."
+echo "→ Compilando $APP_NAME en modo $BUILD_CONFIG (Apple Silicon, Swift 6)..."
 cd "$ROOT_DIR"
 
 BIN_PATH=""
 BUILD_LOG="$(mktemp "${TMPDIR:-/tmp}/macpulse-build.XXXXXX")"
 trap 'rm -f "$BUILD_LOG"' EXIT
 
-if command -v swift >/dev/null 2>&1 && swift build -c release >"$BUILD_LOG" 2>&1; then
-    BIN_PATH="$ROOT_DIR/.build/release/$APP_NAME"
+if command -v swift >/dev/null 2>&1 && swift build -c "$BUILD_CONFIG" >"$BUILD_LOG" 2>&1; then
+    BIN_PATH="$ROOT_DIR/.build/$BUILD_CONFIG/$APP_NAME"
 else
     if command -v xcrun >/dev/null 2>&1 && xcrun --find xctest >/dev/null 2>&1; then
-        echo "Error: falló 'swift build -c release':" >&2
+        echo "Error: falló 'swift build -c $BUILD_CONFIG':" >&2
         cat "$BUILD_LOG" >&2
         exit 1
     fi
@@ -66,7 +71,13 @@ else
     APP_FILES=()
     while IFS= read -r f; do APP_FILES+=("$f"); done < <(find Sources/MacPulse -name '*.swift' | sort)
 
-    swiftc -O -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
+    if [[ "$BUILD_CONFIG" == "debug" ]]; then
+        SWIFTC_OPT_FLAGS=(-Onone)
+    else
+        SWIFTC_OPT_FLAGS=(-O -wmo)
+    fi
+
+    swiftc "${SWIFTC_OPT_FLAGS[@]}" -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
         -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework Security \
         -emit-module -emit-object -parse-as-library \
         -module-name MacPulseCore \
@@ -74,7 +85,7 @@ else
         -o "$DIRECT_DIR/MacPulseCore.o" \
         "${CORE_FILES[@]}"
 
-    swiftc -O -wmo -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
+    swiftc "${SWIFTC_OPT_FLAGS[@]}" -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
         -I "$DIRECT_DIR" \
         -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework Security \
         -parse-as-library \
