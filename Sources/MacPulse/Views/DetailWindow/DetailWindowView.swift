@@ -6,6 +6,7 @@ import MacPulseCore
 struct DetailWindowView: View {
     @Bindable var appState: AppState
     @Bindable var windowState: DetailWindowState
+    var onToggleHUD: (() -> Void)?
     @State private var exportFeedback: String?
     @State private var feedbackTask: Task<Void, Never>?
 
@@ -16,9 +17,10 @@ struct DetailWindowView: View {
     }
 
     var body: some View {
+        let _ = appState.localizationRevision
         NavigationSplitView {
             List(availableTabs, selection: $windowState.selectedTab) { tab in
-                Label(tab.rawValue, systemImage: tab.systemImage)
+                Label(tab.localizedTitle, systemImage: tab.systemImage)
                     .tag(tab)
             }
             .listStyle(.sidebar)
@@ -30,7 +32,7 @@ struct DetailWindowView: View {
                         Circle()
                             .fill(.green)
                             .frame(width: 7, height: 7)
-                        Text("En vivo · 1 Hz")
+                        Text(L10n.tr("detail.live"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -95,7 +97,7 @@ struct DetailWindowView: View {
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
                 if windowState.selectedTab != .tv {
-                    Picker("Ventana de historial", selection: $windowState.selectedHistoryWindow) {
+                    Picker(L10n.tr("detail.history_window"), selection: $windowState.selectedHistoryWindow) {
                         ForEach(HistoryWindow.allCases) { window in
                             Text(window.label).tag(window)
                         }
@@ -104,7 +106,16 @@ struct DetailWindowView: View {
                     .labelsHidden()
                     .controlSize(.small)
                     .frame(width: 176)
-                    .help("Escala de tiempo de los gráficos (\(windowState.selectedHistoryWindow.displayTitle))")
+                    .help(L10n.tr("detail.history_help", windowState.selectedHistoryWindow.displayTitle))
+                }
+
+                if let onToggleHUD {
+                    Button {
+                        onToggleHUD()
+                    } label: {
+                        Image(systemName: appState.isFloatingHUDVisible ? "pin.fill" : "pin")
+                    }
+                    .help(L10n.tr("detail.pin_hud_help"))
                 }
 
                 if let feedback = exportFeedback {
@@ -116,16 +127,16 @@ struct DetailWindowView: View {
                 Menu {
                     Button {
                         appState.copyDiagnosticReport(format: .markdown)
-                        showFeedback("Markdown copiado")
+                        showFeedback(L10n.tr("detail.markdown_copied"))
                     } label: {
-                        Label("Copiar diagnóstico (Markdown)", systemImage: "doc.on.clipboard")
+                        Label(L10n.tr("detail.copy_markdown"), systemImage: "doc.on.clipboard")
                     }
 
                     Button {
                         appState.copyDiagnosticReport(format: .json)
-                        showFeedback("JSON copiado")
+                        showFeedback(L10n.tr("detail.json_copied"))
                     } label: {
-                        Label("Copiar diagnóstico (JSON)", systemImage: "curlybraces")
+                        Label(L10n.tr("detail.copy_json"), systemImage: "curlybraces")
                     }
 
                     Divider()
@@ -133,18 +144,18 @@ struct DetailWindowView: View {
                     Button {
                         exportDiagnosticFile(format: .markdown)
                     } label: {
-                        Label("Exportar como Markdown…", systemImage: "square.and.arrow.up")
+                        Label(L10n.tr("detail.export_markdown"), systemImage: "square.and.arrow.up")
                     }
 
                     Button {
                         exportDiagnosticFile(format: .json)
                     } label: {
-                        Label("Exportar como JSON…", systemImage: "square.and.arrow.up")
+                        Label(L10n.tr("detail.export_json"), systemImage: "square.and.arrow.up")
                     }
                 } label: {
-                    Label("Diagnóstico", systemImage: "square.and.arrow.up")
+                    Label(L10n.tr("detail.diagnostic"), systemImage: "square.and.arrow.up")
                 }
-                .help("Copiar o exportar informe de diagnóstico del sistema")
+                .help(L10n.tr("detail.diagnostic_help"))
             }
         }
         .frame(minWidth: 780, minHeight: 540)

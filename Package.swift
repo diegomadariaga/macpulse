@@ -14,6 +14,10 @@ let package = Package(
         .executable(
             name: "MacPulse",
             targets: ["MacPulse"]
+        ),
+        .executable(
+            name: "MacPulseWidget",
+            targets: ["MacPulseWidget"]
         )
     ],
     targets: [
@@ -25,7 +29,9 @@ let package = Package(
                 .linkedFramework("Network"),
                 .linkedFramework("CoreWLAN"),
                 .linkedFramework("AppKit"),
-                .linkedFramework("Security")
+                .linkedFramework("Security"),
+                .linkedFramework("UserNotifications"),
+                .linkedFramework("Carbon")
             ]
         ),
         .executableTarget(
@@ -34,11 +40,23 @@ let package = Package(
             path: "Sources/MacPulse",
             resources: [
                 .copy("Resources/PrivacyInfo.xcprivacy"),
-                .copy("Resources/AppIcon.icns")
+                .copy("Resources/AppIcon.icns"),
+                .copy("Resources/es.lproj"),
+                .copy("Resources/en.lproj")
             ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("SwiftUI")
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("AppIntents")
+            ]
+        ),
+        .executableTarget(
+            name: "MacPulseWidget",
+            dependencies: ["MacPulseCore"],
+            path: "Sources/MacPulseWidget",
+            linkerSettings: [
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("WidgetKit")
             ]
         ),
         .testTarget(

@@ -78,7 +78,7 @@ else
     fi
 
     swiftc "${SWIFTC_OPT_FLAGS[@]}" -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
-        -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework CoreWLAN -framework Security \
+        -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework CoreWLAN -framework Security -framework UserNotifications -framework Carbon \
         -emit-module -emit-object -parse-as-library \
         -module-name MacPulseCore \
         -emit-module-path "$DIRECT_DIR/MacPulseCore.swiftmodule" \
@@ -87,7 +87,7 @@ else
 
     swiftc "${SWIFTC_OPT_FLAGS[@]}" -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
         -I "$DIRECT_DIR" \
-        -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework CoreWLAN -framework Security \
+        -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework CoreWLAN -framework Security -framework UserNotifications -framework Carbon -framework AppIntents \
         -parse-as-library \
         "$DIRECT_DIR/MacPulseCore.o" \
         "${APP_FILES[@]}" \
@@ -114,6 +114,11 @@ fi
 if [[ -f "$ROOT_DIR/Sources/MacPulse/Resources/AppIcon.icns" ]]; then
     cp "$ROOT_DIR/Sources/MacPulse/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 fi
+for lproj in "$ROOT_DIR/Sources/MacPulse/Resources/"*.lproj; do
+    if [[ -d "$lproj" ]]; then
+        cp -R "$lproj" "$APP_BUNDLE/Contents/Resources/"
+    fi
+done
 
 # Derivar CFBundleVersion numérico creciente a partir de SemVer si no se especificó
 if [[ -z "$BUILD_NUMBER" ]]; then
@@ -139,6 +144,11 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>es</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>es</string>
+        <string>en</string>
+    </array>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
     <key>CFBundleIconFile</key>
@@ -180,6 +190,52 @@ ${UPDATE_KEY_PLIST}
 </dict>
 </plist>
 EOF
+
+WIDGET_BIN="$ROOT_DIR/.build/$BUILD_CONFIG/MacPulseWidget"
+if [[ -f "$WIDGET_BIN" ]]; then
+    WIDGET_APPEX="$APP_BUNDLE/Contents/PlugIns/MacPulseWidget.appex"
+    mkdir -p "$WIDGET_APPEX/Contents/MacOS"
+    cp "$WIDGET_BIN" "$WIDGET_APPEX/Contents/MacOS/MacPulseWidget"
+    chmod +x "$WIDGET_APPEX/Contents/MacOS/MacPulseWidget"
+    cat > "$WIDGET_APPEX/Contents/Info.plist" <<WEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>es</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>es</string>
+        <string>en</string>
+    </array>
+    <key>CFBundleDisplayName</key>
+    <string>MacPulse Widget</string>
+    <key>CFBundleExecutable</key>
+    <string>MacPulseWidget</string>
+    <key>CFBundleIdentifier</key>
+    <string>${BUNDLE_ID}.widget</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>MacPulseWidget</string>
+    <key>CFBundlePackageType</key>
+    <string>XPC!</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>${BUILD_NUMBER}</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.widgetkit-extension</string>
+    </dict>
+</dict>
+</plist>
+WEOF
+fi
 
 if [[ "$CODESIGN_IDENTITY" == "-" ]]; then
     echo "→ Firmando bundle (ad-hoc)..."

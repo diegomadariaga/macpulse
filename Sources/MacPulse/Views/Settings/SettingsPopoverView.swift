@@ -3,14 +3,16 @@ import MacPulseCore
 
 struct SettingsPopoverView: View {
     @Bindable var appState: AppState
+    var onToggleHUD: (() -> Void)?
     @State private var draggedMetric: MenuBarMetric?
     @State private var dropTargetMetric: MenuBarMetric?
 
     var body: some View {
+        let _ = appState.localizationRevision
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Barra de menú (arrastra para reordenar)")
+                    Text(L10n.tr("settings.menubar_header"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -61,13 +63,13 @@ struct SettingsPopoverView: View {
                     }
                 }
 
-                Toggle("Color de alerta en barra de menú", isOn: $appState.menuBarConfig.enableAlertColors)
+                Toggle(L10n.tr("settings.alert_colors"), isOn: $appState.menuBarConfig.enableAlertColors)
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .font(.callout)
                     .padding(.top, 2)
 
-                Text("Monocromo nativo en reposo; cambia a ámbar/rojo solo ante carga o presión crítica.")
+                Text(L10n.tr("settings.alert_colors_hint"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -76,12 +78,12 @@ struct SettingsPopoverView: View {
                     .padding(.vertical, 2)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Red en barra de menú")
+                    Text(L10n.tr("settings.network_menubar"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
 
                     HStack {
-                        Text("Unidad")
+                        Text(L10n.tr("settings.unit"))
                             .font(.callout)
                         Spacer()
                         Picker("", selection: $appState.networkSpeedUnit) {
@@ -95,7 +97,7 @@ struct SettingsPopoverView: View {
                     }
 
                     HStack {
-                        Text("Formato")
+                        Text(L10n.tr("settings.format"))
                             .font(.callout)
                         Spacer()
                         Picker("", selection: $appState.menuBarConfig.networkDisplayMode) {
@@ -110,7 +112,7 @@ struct SettingsPopoverView: View {
                     }
 
                     Toggle(
-                        "Unidad fija (siempre \(appState.networkSpeedUnit.label))",
+                        L10n.tr("settings.fixed_unit", appState.networkSpeedUnit.label),
                         isOn: $appState.menuBarConfig.fixedNetworkUnit
                     )
                     .toggleStyle(.switch)
@@ -118,7 +120,7 @@ struct SettingsPopoverView: View {
                     .font(.callout)
                 }
 
-                Text("Con el popover y la ventana cerrados, MacPulse solo muestrea las métricas activas arriba para ahorrar batería.")
+                Text(L10n.tr("settings.idle_savings_hint"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -126,22 +128,32 @@ struct SettingsPopoverView: View {
                 Divider()
                     .padding(.vertical, 2)
 
-                LaunchAtLoginSettingsSection(launchAtLogin: appState.launchAtLogin)
+                SmartAlertsSettingsSection(alerts: appState.alerts)
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                GlobalHotkeyAndHUDSettingsSection(appState: appState, onToggleHUD: onToggleHUD)
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                LaunchAtLoginSettingsSection(launchAtLogin: appState.launchAtLogin, appState: appState)
 
                 Divider()
                     .padding(.vertical, 2)
 
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Procesos")
+                    Text(L10n.tr("settings.processes"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
 
-                    Toggle("Permitir finalizar procesos", isOn: $appState.allowProcessTermination)
+                    Toggle(L10n.tr("settings.allow_termination"), isOn: $appState.allowProcessTermination)
                         .toggleStyle(.switch)
                         .controlSize(.mini)
                         .font(.callout)
 
-                    Text("Habilita Terminar (SIGTERM) y Forzar salida (SIGKILL) con confirmación en las tablas de CPU y RAM.")
+                    Text(L10n.tr("settings.allow_termination_hint"))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -216,16 +228,37 @@ private struct MenuBarMetricSettingRow: View {
 
 private struct LaunchAtLoginSettingsSection: View {
     @Bindable var launchAtLogin: LaunchAtLoginController
+    @Bindable var appState: AppState
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Sistema")
+            Text(L10n.tr("settings.system"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
+            HStack {
+                Text(L10n.tr("settings.language"))
+                    .font(.callout)
+                Spacer()
+                Picker("", selection: $appState.appLanguage) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Text(lang.displayName).tag(lang)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 146)
+            }
+
+            Text(L10n.tr("settings.language_hint"))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
             VStack(spacing: 6) {
                 Toggle(
-                    "Iniciar al arrancar macOS",
+                    L10n.tr("settings.launch_at_login"),
                     isOn: Binding(
                         get: { launchAtLogin.isEnabled },
                         set: { launchAtLogin.setEnabled($0) }
@@ -243,12 +276,12 @@ private struct LaunchAtLoginSettingsSection: View {
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
             } else if !launchAtLogin.isAvailable {
-                Text("Disponible al ejecutar MacPulse desde MacPulse.app (por ejemplo en /Applications).")
+                Text(L10n.tr("settings.launch_unavailable"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Abre MacPulse automáticamente en la barra de menú al iniciar sesión.")
+                Text(L10n.tr("settings.launch_hint"))
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -256,6 +289,229 @@ private struct LaunchAtLoginSettingsSection: View {
         }
         .onAppear {
             launchAtLogin.refresh()
+        }
+    }
+}
+
+private struct SmartAlertsSettingsSection: View {
+    @Bindable var alerts: AlertController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(L10n.tr("settings.alerts_header"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if alerts.config.isEnabled && alerts.isAvailableInCurrentBundle {
+                    Button(L10n.tr("settings.alerts_test")) {
+                        alerts.sendTestAlert()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+            }
+
+            Toggle(L10n.tr("settings.alerts_enable"), isOn: $alerts.config.isEnabled)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.callout)
+
+            if alerts.config.isEnabled {
+                if !alerts.isAvailableInCurrentBundle {
+                    Text(L10n.tr("settings.alerts_unavailable"))
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if alerts.authorizationStatus == .denied {
+                    HStack(spacing: 6) {
+                        Text(L10n.tr("settings.alerts_auth_denied"))
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button(L10n.tr("settings.alerts_open_settings")) {
+                            alerts.openSystemNotificationSettings()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Toggle(
+                        L10n.tr("settings.alerts_memory", Int(alerts.config.swapThresholdGB.rounded())),
+                        isOn: $alerts.config.memoryEnabled
+                    )
+                    Toggle(
+                        L10n.tr(
+                            "settings.alerts_disk",
+                            Int(alerts.config.diskFreeThresholdGB.rounded()),
+                            Int(alerts.config.diskFreeThresholdPercent.rounded())
+                        ),
+                        isOn: $alerts.config.diskEnabled
+                    )
+                    Toggle(
+                        L10n.tr(
+                            "settings.alerts_cpu",
+                            Int(alerts.config.cpuThresholdPercent.rounded()),
+                            max(1, Int((alerts.config.cpuSustainedSeconds / 60.0).rounded()))
+                        ),
+                        isOn: $alerts.config.cpuEnabled
+                    )
+                    Toggle(L10n.tr("settings.alerts_thermal"), isOn: $alerts.config.thermalEnabled)
+                    Toggle(
+                        L10n.tr("settings.alerts_battery", Int(alerts.config.batteryThresholdPercent.rounded())),
+                        isOn: $alerts.config.batteryEnabled
+                    )
+                }
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.caption)
+                .padding(.leading, 4)
+
+                HStack {
+                    Text(L10n.tr("settings.alerts_cooldown"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("", selection: $alerts.config.cooldownSeconds) {
+                        Text("5 min").tag(TimeInterval(300))
+                        Text("10 min").tag(TimeInterval(600))
+                        Text("30 min").tag(TimeInterval(1800))
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.mini)
+                    .frame(width: 158)
+                }
+            }
+
+            Text(L10n.tr("settings.alerts_hint"))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear {
+            alerts.refreshAuthorizationStatus()
+        }
+    }
+}
+
+private struct GlobalHotkeyAndHUDSettingsSection: View {
+    @Bindable var appState: AppState
+    var onToggleHUD: (() -> Void)?
+    @State private var isRecording = false
+    @State private var keyMonitor: Any?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(L10n.tr("settings.hotkey_header"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            Toggle(L10n.tr("settings.hotkey_enable"), isOn: $appState.globalHotkeyConfig.isEnabled)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.callout)
+
+            if appState.globalHotkeyConfig.isEnabled {
+                HStack(spacing: 6) {
+                    Text(L10n.tr("settings.hotkey_shortcut"))
+                        .font(.callout)
+                    Spacer()
+                    Text(isRecording ? L10n.tr("settings.hotkey_recording") : appState.globalHotkeyConfig.displayString)
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isRecording ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.08))
+                        )
+                    Button(isRecording ? "Esc" : L10n.tr("settings.hotkey_record")) {
+                        if isRecording {
+                            stopRecording()
+                        } else {
+                            startRecording()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+
+                    if appState.globalHotkeyConfig.keyCode != GlobalHotkeyConfig.defaultKeyCode
+                        || appState.globalHotkeyConfig.carbonModifiers != GlobalHotkeyConfig.defaultModifiers
+                    {
+                        Button(L10n.tr("settings.hotkey_reset")) {
+                            appState.globalHotkeyConfig = .defaultShortcut
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Text(L10n.tr("settings.hotkey_hint"))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let onToggleHUD {
+                Toggle(
+                    L10n.tr("settings.hud_toggle"),
+                    isOn: Binding(
+                        get: { appState.isFloatingHUDVisible },
+                        set: { newValue in
+                            if newValue != appState.isFloatingHUDVisible {
+                                onToggleHUD()
+                            }
+                        }
+                    )
+                )
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.callout)
+                .padding(.top, 2)
+
+                Text(L10n.tr("settings.hud_hint"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .onDisappear {
+            stopRecording()
+        }
+    }
+
+    private func startRecording() {
+        stopRecording()
+        isRecording = true
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { // Escape cancels recording
+                stopRecording()
+                return nil
+            }
+            let mods = GlobalHotkeyConfig.carbonModifiers(from: event.modifierFlags)
+            let candidate = GlobalHotkeyConfig(
+                isEnabled: true,
+                keyCode: UInt32(event.keyCode),
+                carbonModifiers: mods
+            )
+            if candidate.isValid {
+                appState.globalHotkeyConfig = candidate
+                stopRecording()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func stopRecording() {
+        isRecording = false
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
         }
     }
 }
