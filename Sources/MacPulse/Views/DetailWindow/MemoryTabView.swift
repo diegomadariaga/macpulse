@@ -20,7 +20,7 @@ struct MemoryTabView: View {
             }
 
             MemoryPhysicalCard(appState: appState, historyWindow: historyWindow)
-            TopMemoryProcessesCard(appState: appState)
+            ProcessExplorerCard(appState: appState, sortBy: .memory)
         }
     }
 }
@@ -95,60 +95,6 @@ private struct MemoryPhysicalCard: View {
                 Text(value)
                     .font(.subheadline.weight(.semibold))
                     .monospacedDigit()
-            }
-        }
-    }
-}
-
-private struct TopMemoryProcessesCard: View {
-    let appState: AppState
-
-    var body: some View {
-        MetricCard(
-            title: "Top procesos por memoria RAM",
-            systemImage: "list.bullet.rectangle",
-            accent: .teal,
-            trailingText: "Procesos del usuario"
-        ) {
-            if appState.topMemoryProcesses.isEmpty {
-                Text("Recopilando procesos...")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            } else {
-                VStack(spacing: 6) {
-                    HStack {
-                        Text("Proceso").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("PID").frame(width: 60, alignment: .trailing)
-                        Text("RAM").frame(width: 90, alignment: .trailing)
-                        Text("CPU").frame(width: 72, alignment: .trailing)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                    Divider()
-
-                    ForEach(appState.topMemoryProcesses) { proc in
-                        HStack {
-                            Text(proc.name)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text("\(proc.pid)")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 60, alignment: .trailing)
-                            Text(Formatting.memoryBytes(proc.memoryBytes))
-                                .fontWeight(.semibold)
-                                .frame(width: 90, alignment: .trailing)
-                            Text(String(format: "%.1f%%", proc.cpuPercent))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 72, alignment: .trailing)
-                        }
-                        .font(.system(size: 12))
-                        .monospacedDigit()
-                        .padding(.vertical, 2)
-                        .help(proc.path ?? proc.name)
-                    }
-                }
             }
         }
     }

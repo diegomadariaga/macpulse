@@ -131,6 +131,25 @@ struct SettingsPopoverView: View {
                 Divider()
                     .padding(.vertical, 2)
 
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Procesos")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    Toggle("Permitir finalizar procesos", isOn: $appState.allowProcessTermination)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .font(.callout)
+
+                    Text("Habilita Terminar (SIGTERM) y Forzar salida (SIGKILL) con confirmación en las tablas de CPU y RAM.")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Divider()
+                    .padding(.vertical, 2)
+
                 TVRemoteSettingsSection(tvRemote: appState.tvRemote)
 
                 Divider()
