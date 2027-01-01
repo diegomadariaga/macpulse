@@ -1,9 +1,13 @@
+import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import MacPulseCore
 
 struct DetailWindowView: View {
     @Bindable var appState: AppState
     @Bindable var windowState: DetailWindowState
+    @State private var exportFeedback: String?
+    @State private var feedbackTask: Task<Void, Never>?
 
     private var availableTabs: [DetailTab] {
         DetailTab.allCases.filter { tab in
@@ -39,26 +43,47 @@ struct DetailWindowView: View {
                 Group {
                     switch windowState.selectedTab {
                     case .overview:
-                        OverviewTabView(appState: appState, onSelectTab: { windowState.selectedTab = $0 })
+                        OverviewTabView(
+                            appState: appState,
+                            historyWindow: windowState.selectedHistoryWindow,
+                            onSelectTab: { windowState.selectedTab = $0 }
+                        )
                     case .network:
-                        NetworkTabView(appState: appState)
+                        NetworkTabView(
+                            appState: appState,
+                            historyWindow: windowState.selectedHistoryWindow
+                        )
                     case .compute:
-                        ComputeTabView(appState: appState)
+                        ComputeTabView(
+                            appState: appState,
+                            historyWindow: windowState.selectedHistoryWindow
+                        )
                     case .memory:
-                        MemoryTabView(appState: appState)
+                        MemoryTabView(
+                            appState: appState,
+                            historyWindow: windowState.selectedHistoryWindow
+                        )
                     case .storage:
                         StorageTabView(
                             appState: appState,
+                            historyWindow: windowState.selectedHistoryWindow,
                             uiState: windowState.storageUIState,
                             scannerUIState: windowState.scannerUIState
                         )
                     case .power:
-                        PowerThermalTabView(appState: appState)
+                        PowerThermalTabView(
+                            appState: appState,
+                            historyWindow: windowState.selectedHistoryWindow
+                        )
                     case .tv:
                         if appState.tvRemote.isEnabled {
                             TVTabView(tvRemote: appState.tvRemote)
                         } else {
-                            OverviewTabView(appState: appState, onSelectTab: { windowState.selectedTab = $0 })
+                            OverviewTabView(
+                                appState: appState,
+                                historyWindow: windowState.selectedHistoryWindow,
+                                onSelectTab: { windowState.selectedTab = $0 }
+                            )
                         }
                     }
                 }
@@ -66,6 +91,61 @@ struct DetailWindowView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .automatic) {
+                if windowState.selectedTab != .tv {
+                    Picker("Ventana de historial", selection: $windowState.selectedHistoryWindow) {
+                        ForEach(HistoryWindow.allCases) { window in
+                            Text(window.label).tag(window)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 176)
+                    .help("Escala de tiempo de los gráficos (\(windowState.selectedHistoryWindow.displayTitle))")
+                }
+
+                if let feedback = exportFeedback {
+                    Label(feedback, systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.green)
+                }
+
+                Menu {
+                    Button {
+                        appState.copyDiagnosticReport(format: .markdown)
+                        showFeedback("Markdown copiado")
+                    } label: {
+                        Label("Copiar diagnóstico (Markdown)", systemImage: "doc.on.clipboard")
+                    }
+
+                    Button {
+                        appState.copyDiagnosticReport(format: .json)
+                        showFeedback("JSON copiado")
+                    } label: {
+                        Label("Copiar diagnóstico (JSON)", systemImage: "curlybraces")
+                    }
+
+                    Divider()
+
+                    Button {
+                        exportDiagnosticFile(format: .markdown)
+                    } label: {
+                        Label("Exportar como Markdown…", systemImage: "square.and.arrow.up")
+                    }
+
+                    Button {
+                        exportDiagnosticFile(format: .json)
+                    } label: {
+                        Label("Exportar como JSON…", systemImage: "square.and.arrow.up")
+                    }
+                } label: {
+                    Label("Diagnóstico", systemImage: "square.and.arrow.up")
+                }
+                .help("Copiar o exportar informe de diagnóstico del sistema")
+            }
         }
         .frame(minWidth: 780, minHeight: 540)
         .onAppear {
@@ -81,10 +161,38 @@ struct DetailWindowView: View {
         }
         .onDisappear {
             appState.needsProcessSampling = false
+            feedbackTask?.cancel()
         }
     }
 
     private func syncProcessSampling(for tab: DetailTab) {
         appState.needsProcessSampling = (tab == .compute || tab == .memory)
+    }
+
+    private func showFeedback(_ text: String) {
+        feedbackTask?.cancel()
+        exportFeedback = text
+        feedbackTask = Task {
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
+            exportFeedback = nil
+        }
+    }
+
+    private func exportDiagnosticFile(format: DiagnosticReportFormat) {
+        let panel = NSSavePanel()
+        panel.title = "Exportar informe de diagnóstico"
+        panel.nameFieldStringValue = "macpulse-diagnostico.\(format.fileExtension)"
+        panel.canCreateDirectories = true
+        panel.allowedContentTypes = format == .json ? [.json] : [.plainText]
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let content = appState.generateDiagnosticReport(format: format)
+        do {
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            showFeedback("Exportado")
+        } catch {
+            showFeedback("Error al guardar")
+        }
     }
 }

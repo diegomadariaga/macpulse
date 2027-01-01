@@ -3,6 +3,7 @@ import MacPulseCore
 
 struct NetworkTabView: View {
     @Bindable var appState: AppState
+    let historyWindow: HistoryWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -23,7 +24,7 @@ struct NetworkTabView: View {
             }
 
             MetricCard(
-                title: "Tráfico global (último minuto)",
+                title: "Tráfico global (\(historyWindow.displayTitle))",
                 systemImage: "waveform.path.ecg",
                 accent: .blue,
                 trailingText: appState.network.primaryInterfaceDisplayName
@@ -43,11 +44,20 @@ struct NetworkTabView: View {
 
                 SparklineView(
                     series: [
-                        SparklineSeries(values: appState.networkDownloadHistory, color: .blue),
-                        SparklineSeries(values: appState.networkUploadHistory, color: .green, fillOpacity: 0.14)
+                        SparklineSeries(values: appState.networkDownloadValues(for: historyWindow), color: .blue, label: "Bajada"),
+                        SparklineSeries(
+                            values: appState.networkUploadValues(for: historyWindow),
+                            color: .green,
+                            fillOpacity: 0.14,
+                            label: "Subida"
+                        )
                     ],
                     minCeiling: 64 * 1024,
-                    showGrid: true
+                    showGrid: true,
+                    interactive: true,
+                    sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                    valueFormatter: { Formatting.speed($0, unit: appState.networkSpeedUnit) },
+                    showPeakLabel: true
                 )
                 .frame(height: 140)
                 .padding(.top, 4)

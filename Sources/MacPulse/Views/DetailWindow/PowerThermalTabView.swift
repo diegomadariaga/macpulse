@@ -3,6 +3,7 @@ import MacPulseCore
 
 struct PowerThermalTabView: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -14,17 +15,18 @@ struct PowerThermalTabView: View {
                     .foregroundStyle(.secondary)
             }
 
-            PowerConsumptionCard(appState: appState)
+            PowerConsumptionCard(appState: appState, historyWindow: historyWindow)
 
             if appState.powerThermal.hasBattery {
                 BatteryHealthCard(power: appState.powerThermal)
             }
 
-            ThermalAndFansCard(appState: appState)
+            ThermalAndFansCard(appState: appState, historyWindow: historyWindow)
 
             SiliconEnginesCard(
                 siliconEnergy: appState.siliconEnergy,
-                aneHistory: appState.anePowerHistory
+                aneValues: appState.anePowerValues(for: historyWindow),
+                historyWindow: historyWindow
             )
         }
     }
@@ -32,6 +34,7 @@ struct PowerThermalTabView: View {
 
 private struct PowerConsumptionCard: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
 
     var body: some View {
         let power = appState.powerThermal
@@ -80,9 +83,13 @@ private struct PowerConsumptionCard: View {
             }
 
             SparklineView(
-                series: [SparklineSeries(values: appState.powerWattsHistory, color: .orange)],
+                series: [SparklineSeries(values: appState.powerWattsValues(for: historyWindow), color: .orange, label: "Consumo")],
                 minCeiling: 15,
-                showGrid: true
+                showGrid: true,
+                interactive: true,
+                sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                valueFormatter: { Formatting.watts($0) },
+                showPeakLabel: true
             )
             .frame(height: 95)
 
@@ -204,6 +211,7 @@ private struct BatteryHealthCard: View {
 
 private struct ThermalAndFansCard: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
 
     var body: some View {
         let power = appState.powerThermal
@@ -231,11 +239,16 @@ private struct ThermalAndFansCard: View {
                 Spacer(minLength: 0)
             }
 
-            if !appState.socTempHistory.isEmpty {
+            let socValues = appState.socTempValues(for: historyWindow)
+            if !socValues.isEmpty {
                 SparklineView(
-                    series: [SparklineSeries(values: appState.socTempHistory, color: thermalAccent(power.thermalState))],
+                    series: [SparklineSeries(values: socValues, color: thermalAccent(power.thermalState), label: "SoC")],
                     maxValue: 105,
-                    showGrid: true
+                    showGrid: true,
+                    interactive: true,
+                    sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                    valueFormatter: { Formatting.temperature($0) },
+                    showPeakLabel: true
                 )
                 .frame(height: 80)
             }
@@ -320,7 +333,8 @@ private struct ThermalAndFansCard: View {
 
 struct SiliconEnginesCard: View {
     let siliconEnergy: SiliconEnergyMetrics
-    let aneHistory: RingBuffer<Double>
+    let aneValues: [Double]
+    let historyWindow: HistoryWindow
 
     var body: some View {
         MetricCard(
@@ -362,9 +376,13 @@ struct SiliconEnginesCard: View {
                 }
 
                 SparklineView(
-                    series: [SparklineSeries(values: aneHistory, color: .pink)],
+                    series: [SparklineSeries(values: aneValues, color: .pink, label: "ANE")],
                     minCeiling: 2.0,
-                    showGrid: true
+                    showGrid: true,
+                    interactive: true,
+                    sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                    valueFormatter: { Formatting.watts($0, decimals: 2) },
+                    showPeakLabel: true
                 )
                 .frame(height: 80)
 

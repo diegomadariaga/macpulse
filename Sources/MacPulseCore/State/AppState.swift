@@ -2,38 +2,6 @@ import Foundation
 import Observation
 import AppKit
 
-public struct MenuBarConfig: Sendable, Equatable {
-    public var showNetwork: Bool
-    public var showCPU: Bool
-    public var showGPU: Bool
-    public var showMemory: Bool
-    public var showDisk: Bool
-    public var showPower: Bool
-    public var showBattery: Bool
-
-    public var hasAnyEnabled: Bool {
-        showNetwork || showCPU || showGPU || showMemory || showDisk || showPower || showBattery
-    }
-
-    public init(
-        showNetwork: Bool = true,
-        showCPU: Bool = false,
-        showGPU: Bool = false,
-        showMemory: Bool = false,
-        showDisk: Bool = false,
-        showPower: Bool = false,
-        showBattery: Bool = false
-    ) {
-        self.showNetwork = showNetwork
-        self.showCPU = showCPU
-        self.showGPU = showGPU
-        self.showMemory = showMemory
-        self.showDisk = showDisk
-        self.showPower = showPower
-        self.showBattery = showBattery
-    }
-}
-
 public enum SystemPowerEvent: Sendable {
     case screensDidSleep
     case screensDidWake
@@ -48,8 +16,30 @@ public struct MenuBarDisplaySnapshot: Equatable, Sendable {
         public let tier: UInt8
         public let scaledValue: Int
 
-        public static func from(_ bytesPerSec: Double, unit: NetworkSpeedUnit) -> SpeedKey {
+        public static func from(_ bytesPerSec: Double, unit: NetworkSpeedUnit, fixedUnit: Bool = false) -> SpeedKey {
             let clamped = bytesPerSec.isFinite ? max(0, bytesPerSec) : 0
+            if fixedUnit {
+                switch unit {
+                case .bytes:
+                    let mb = clamped / (1024.0 * 1024.0)
+                    if mb >= 100 {
+                        return SpeedKey(tier: 20, scaledValue: safeRoundedInt(mb))
+                    } else if mb >= 10 {
+                        return SpeedKey(tier: 21, scaledValue: safeRoundedInt(mb * 10.0))
+                    } else {
+                        return SpeedKey(tier: 22, scaledValue: safeRoundedInt(mb * 100.0))
+                    }
+                case .bits:
+                    let mb = (clamped * 8.0) / 1_000_000.0
+                    if mb >= 100 {
+                        return SpeedKey(tier: 23, scaledValue: safeRoundedInt(mb))
+                    } else if mb >= 10 {
+                        return SpeedKey(tier: 24, scaledValue: safeRoundedInt(mb * 10.0))
+                    } else {
+                        return SpeedKey(tier: 25, scaledValue: safeRoundedInt(mb * 100.0))
+                    }
+                }
+            }
             switch unit {
             case .bytes:
                 if clamped < 1024 {
@@ -115,9 +105,13 @@ public struct MenuBarDisplaySnapshot: Equatable, Sendable {
     public let cpuPercent: Int?
     public let gpuPercent: Int?
     public let memoryPercent: Int?
+    public let memoryPressure: MemoryPressureLevel?
     public let diskPercent: Int?
     public let powerTenthsWatts: Int?
+    public let thermalState: ThermalPressureLevel?
     public let batteryPercent: Int?
+    public let batteryIsCharging: Bool?
+    public let sparklineGeneration: UInt64
 
     public init(
         config: MenuBarConfig,
@@ -128,15 +122,18 @@ public struct MenuBarDisplaySnapshot: Equatable, Sendable {
         memory: MemoryMetrics,
         storage: StorageMetrics,
         powerThermal: PowerThermalMetrics = .empty,
-        siliconEnergy: SiliconEnergyMetrics = .empty
+        siliconEnergy: SiliconEnergyMetrics = .empty,
+        sparklineGeneration: UInt64 = 0
     ) {
         self.config = config
         self.networkSpeedUnit = unit
-        self.downSpeed = config.showNetwork ? SpeedKey.from(network.downloadBytesPerSec, unit: unit) : nil
-        self.upSpeed = config.showNetwork ? SpeedKey.from(network.uploadBytesPerSec, unit: unit) : nil
+        self.downSpeed =
+            config.showNetwork ? SpeedKey.from(network.downloadBytesPerSec, unit: unit, fixedUnit: config.fixedNetworkUnit) : nil
+        self.upSpeed = config.showNetwork ? SpeedKey.from(network.uploadBytesPerSec, unit: unit, fixedUnit: config.fixedNetworkUnit) : nil
         self.cpuPercent = config.showCPU ? Self.percentKey(cpu.totalUsage) : nil
         self.gpuPercent = config.showGPU ? Self.percentKey(gpu.deviceUtilization) : nil
         self.memoryPercent = config.showMemory ? Self.percentKey(memory.usagePercent) : nil
+        self.memoryPressure = (config.showMemory && config.enableAlertColors) ? memory.pressure : nil
         if config.showDisk {
             self.diskPercent = storage.rootVolume.map { Self.percentKey($0.usagePercent) } ?? -1
         } else {
@@ -149,14 +146,20 @@ public struct MenuBarDisplaySnapshot: Equatable, Sendable {
             } else {
                 self.powerTenthsWatts = -1
             }
+            self.thermalState = config.enableAlertColors ? powerThermal.thermalState : nil
         } else {
             self.powerTenthsWatts = nil
+            self.thermalState = nil
         }
         if config.showBattery {
             self.batteryPercent = powerThermal.hasBattery ? Self.percentKey(powerThermal.chargePercent) : -1
+            self.batteryIsCharging = config.enableAlertColors ? powerThermal.isCharging : nil
         } else {
             self.batteryPercent = nil
+            self.batteryIsCharging = nil
         }
+        let hasSparkline = config.enabledOrderedMetrics.contains { config.style(for: $0) == .sparkline }
+        self.sparklineGeneration = hasSparkline ? sparklineGeneration : 0
     }
 
     private static func percentKey(_ value: Double) -> Int {
@@ -200,16 +203,17 @@ public final class AppState {
     @ObservationIgnored private var _topCPUProcesses: [ProcessSample] = []
     @ObservationIgnored private var _topMemoryProcesses: [ProcessSample] = []
 
-    @ObservationIgnored private var _networkDownloadHistory = RingBuffer<Double>(capacity: 60)
-    @ObservationIgnored private var _networkUploadHistory = RingBuffer<Double>(capacity: 60)
-    @ObservationIgnored private var _cpuHistory = RingBuffer<Double>(capacity: 60)
-    @ObservationIgnored private var _gpuHistory = RingBuffer<Double>(capacity: 60)
-    @ObservationIgnored private var _memoryHistory = RingBuffer<Double>(capacity: 60)
-    @ObservationIgnored private var _diskReadHistory = RingBuffer<Double>(capacity: 60)
-    @ObservationIgnored private var _diskWriteHistory = RingBuffer<Double>(capacity: 60)
-    @ObservationIgnored private var _powerWattsHistory = RingBuffer<Double>(capacity: 60)
-    @ObservationIgnored private var _socTempHistory = RingBuffer<Double>(capacity: 60)
-    @ObservationIgnored private var _anePowerHistory = RingBuffer<Double>(capacity: 60)
+    @ObservationIgnored private var _networkDownloadHistory = MetricHistoryBuffer()
+    @ObservationIgnored private var _networkUploadHistory = MetricHistoryBuffer()
+    @ObservationIgnored private var _cpuHistory = MetricHistoryBuffer()
+    @ObservationIgnored private var _gpuHistory = MetricHistoryBuffer()
+    @ObservationIgnored private var _memoryHistory = MetricHistoryBuffer()
+    @ObservationIgnored private var _diskReadHistory = MetricHistoryBuffer()
+    @ObservationIgnored private var _diskWriteHistory = MetricHistoryBuffer()
+    @ObservationIgnored private var _powerWattsHistory = MetricHistoryBuffer()
+    @ObservationIgnored private var _socTempHistory = MetricHistoryBuffer()
+    @ObservationIgnored private var _anePowerHistory = MetricHistoryBuffer()
+    @ObservationIgnored private var historyGeneration: UInt64 = 0
     @ObservationIgnored private var pendingObservations: PendingObservations = []
     @ObservationIgnored private var lastMenuBarSnapshot: MenuBarDisplaySnapshot?
 
@@ -368,155 +372,115 @@ public final class AppState {
         }
     }
 
-    // MARK: - Historial (60 muestras = 1 minuto a 1 Hz)
+    // MARK: - Historial (1 min a 1 Hz + 1 hora agregada cada 15 s)
     public var networkDownloadHistory: RingBuffer<Double> {
-        get {
-            access(keyPath: \.networkDownloadHistory)
-            return _networkDownloadHistory
-        }
-        set {
-            if isExpandedUIActive {
-                withMutation(keyPath: \.networkDownloadHistory) { _networkDownloadHistory = newValue }
-            } else {
-                _networkDownloadHistory = newValue
-                pendingObservations.insert(.networkHistory)
-            }
-        }
+        access(keyPath: \.networkDownloadHistory)
+        return _networkDownloadHistory.fine
     }
 
     public var networkUploadHistory: RingBuffer<Double> {
-        get {
-            access(keyPath: \.networkUploadHistory)
-            return _networkUploadHistory
-        }
-        set {
-            if isExpandedUIActive {
-                withMutation(keyPath: \.networkUploadHistory) { _networkUploadHistory = newValue }
-            } else {
-                _networkUploadHistory = newValue
-                pendingObservations.insert(.networkHistory)
-            }
-        }
+        access(keyPath: \.networkUploadHistory)
+        return _networkUploadHistory.fine
     }
 
     public var cpuHistory: RingBuffer<Double> {
         get {
             access(keyPath: \.cpuHistory)
-            return _cpuHistory
+            return _cpuHistory.fine
         }
         set {
             if isExpandedUIActive {
-                withMutation(keyPath: \.cpuHistory) { _cpuHistory = newValue }
+                withMutation(keyPath: \.cpuHistory) { _cpuHistory.replaceFine(newValue) }
             } else {
-                _cpuHistory = newValue
+                _cpuHistory.replaceFine(newValue)
                 pendingObservations.insert(.cpuHistory)
             }
         }
     }
 
     public var gpuHistory: RingBuffer<Double> {
-        get {
-            access(keyPath: \.gpuHistory)
-            return _gpuHistory
-        }
-        set {
-            if isExpandedUIActive {
-                withMutation(keyPath: \.gpuHistory) { _gpuHistory = newValue }
-            } else {
-                _gpuHistory = newValue
-                pendingObservations.insert(.gpuHistory)
-            }
-        }
+        access(keyPath: \.gpuHistory)
+        return _gpuHistory.fine
     }
 
     public var memoryHistory: RingBuffer<Double> {
-        get {
-            access(keyPath: \.memoryHistory)
-            return _memoryHistory
-        }
-        set {
-            if isExpandedUIActive {
-                withMutation(keyPath: \.memoryHistory) { _memoryHistory = newValue }
-            } else {
-                _memoryHistory = newValue
-                pendingObservations.insert(.memoryHistory)
-            }
-        }
+        access(keyPath: \.memoryHistory)
+        return _memoryHistory.fine
     }
 
     public var diskReadHistory: RingBuffer<Double> {
-        get {
-            access(keyPath: \.diskReadHistory)
-            return _diskReadHistory
-        }
-        set {
-            if isExpandedUIActive {
-                withMutation(keyPath: \.diskReadHistory) { _diskReadHistory = newValue }
-            } else {
-                _diskReadHistory = newValue
-                pendingObservations.insert(.diskHistory)
-            }
-        }
+        access(keyPath: \.diskReadHistory)
+        return _diskReadHistory.fine
     }
 
     public var diskWriteHistory: RingBuffer<Double> {
-        get {
-            access(keyPath: \.diskWriteHistory)
-            return _diskWriteHistory
-        }
-        set {
-            if isExpandedUIActive {
-                withMutation(keyPath: \.diskWriteHistory) { _diskWriteHistory = newValue }
-            } else {
-                _diskWriteHistory = newValue
-                pendingObservations.insert(.diskHistory)
-            }
-        }
+        access(keyPath: \.diskWriteHistory)
+        return _diskWriteHistory.fine
     }
 
     public var powerWattsHistory: RingBuffer<Double> {
-        get {
-            access(keyPath: \.powerWattsHistory)
-            return _powerWattsHistory
-        }
-        set {
-            if isExpandedUIActive {
-                withMutation(keyPath: \.powerWattsHistory) { _powerWattsHistory = newValue }
-            } else {
-                _powerWattsHistory = newValue
-                pendingObservations.insert(.powerHistory)
-            }
-        }
+        access(keyPath: \.powerWattsHistory)
+        return _powerWattsHistory.fine
     }
 
     public var socTempHistory: RingBuffer<Double> {
-        get {
-            access(keyPath: \.socTempHistory)
-            return _socTempHistory
-        }
-        set {
-            if isExpandedUIActive {
-                withMutation(keyPath: \.socTempHistory) { _socTempHistory = newValue }
-            } else {
-                _socTempHistory = newValue
-                pendingObservations.insert(.powerHistory)
-            }
-        }
+        access(keyPath: \.socTempHistory)
+        return _socTempHistory.fine
     }
 
     public var anePowerHistory: RingBuffer<Double> {
-        get {
-            access(keyPath: \.anePowerHistory)
-            return _anePowerHistory
-        }
-        set {
-            if isExpandedUIActive {
-                withMutation(keyPath: \.anePowerHistory) { _anePowerHistory = newValue }
-            } else {
-                _anePowerHistory = newValue
-                pendingObservations.insert(.aneHistory)
-            }
-        }
+        access(keyPath: \.anePowerHistory)
+        return _anePowerHistory.fine
+    }
+
+    public func networkDownloadValues(for window: HistoryWindow) -> [Double] {
+        access(keyPath: \.networkDownloadHistory)
+        return _networkDownloadHistory.values(for: window)
+    }
+
+    public func networkUploadValues(for window: HistoryWindow) -> [Double] {
+        access(keyPath: \.networkUploadHistory)
+        return _networkUploadHistory.values(for: window)
+    }
+
+    public func cpuValues(for window: HistoryWindow) -> [Double] {
+        access(keyPath: \.cpuHistory)
+        return _cpuHistory.values(for: window)
+    }
+
+    public func gpuValues(for window: HistoryWindow) -> [Double] {
+        access(keyPath: \.gpuHistory)
+        return _gpuHistory.values(for: window)
+    }
+
+    public func memoryValues(for window: HistoryWindow) -> [Double] {
+        access(keyPath: \.memoryHistory)
+        return _memoryHistory.values(for: window)
+    }
+
+    public func diskReadValues(for window: HistoryWindow) -> [Double] {
+        access(keyPath: \.diskReadHistory)
+        return _diskReadHistory.values(for: window)
+    }
+
+    public func diskWriteValues(for window: HistoryWindow) -> [Double] {
+        access(keyPath: \.diskWriteHistory)
+        return _diskWriteHistory.values(for: window)
+    }
+
+    public func powerWattsValues(for window: HistoryWindow) -> [Double] {
+        access(keyPath: \.powerWattsHistory)
+        return _powerWattsHistory.values(for: window)
+    }
+
+    public func socTempValues(for window: HistoryWindow) -> [Double] {
+        access(keyPath: \.socTempHistory)
+        return _socTempHistory.values(for: window)
+    }
+
+    public func anePowerValues(for window: HistoryWindow) -> [Double] {
+        access(keyPath: \.anePowerHistory)
+        return _anePowerHistory.values(for: window)
     }
 
     // MARK: - Configuración de barra de menú
@@ -789,6 +753,11 @@ public final class AppState {
         static let showDisk = "macpulse.menubar.showDisk"
         static let showPower = "macpulse.menubar.showPower"
         static let showBattery = "macpulse.menubar.showBattery"
+        static let order = "macpulse.menubar.order"
+        static let styles = "macpulse.menubar.styles"
+        static let fixedNetworkUnit = "macpulse.menubar.fixedNetworkUnit"
+        static let networkDisplayMode = "macpulse.menubar.networkDisplayMode"
+        static let enableAlertColors = "macpulse.menubar.enableAlertColors"
         static let networkSpeedUnit = "macpulse.network.speedUnit"
     }
 
@@ -1089,39 +1058,95 @@ public final class AppState {
         triggerImmediateSample(forceVolumeRefresh: true)
     }
 
-    // MARK: - Texto de la barra de menú
+    // MARK: - Texto y alertas de la barra de menú
+
+    public func alertSeverity(for metric: MenuBarMetric) -> MenuBarAlertSeverity {
+        switch metric {
+        case .network:
+            return .none
+        case .cpu:
+            if _cpu.totalUsage >= 90 { return .critical }
+            if _cpu.totalUsage >= 75 { return .warning }
+            return .none
+        case .gpu:
+            if _gpu.deviceUtilization >= 90 { return .critical }
+            if _gpu.deviceUtilization >= 80 { return .warning }
+            return .none
+        case .memory:
+            switch _memory.pressure {
+            case .critical: return .critical
+            case .warning: return .warning
+            case .normal:
+                return _memory.usagePercent >= 92 ? .critical : .none
+            }
+        case .disk:
+            guard let root = _storage.rootVolume else { return .none }
+            if root.usagePercent >= 92 { return .critical }
+            if root.usagePercent >= 85 { return .warning }
+            return .none
+        case .power:
+            switch _powerThermal.thermalState {
+            case .critical: return .critical
+            case .serious: return .warning
+            case .nominal, .fair: return .none
+            }
+        case .battery:
+            guard _powerThermal.hasBattery, !_powerThermal.isCharging else { return .none }
+            if _powerThermal.chargePercent <= 10 { return .critical }
+            if _powerThermal.chargePercent <= 20 { return .warning }
+            return .none
+        }
+    }
 
     public var menuBarTitle: String? {
-        guard menuBarConfig.hasAnyEnabled else { return nil }
+        let ordered = menuBarConfig.enabledOrderedMetrics
+        guard !ordered.isEmpty else { return nil }
         var parts: [String] = []
-        if menuBarConfig.showNetwork {
-            parts.append(
-                "↓\(Formatting.compactSpeed(_network.downloadBytesPerSec, unit: networkSpeedUnit)) ↑\(Formatting.compactSpeed(_network.uploadBytesPerSec, unit: networkSpeedUnit))"
-            )
-        }
-        if menuBarConfig.showCPU {
-            parts.append("CPU \(Formatting.percent(_cpu.totalUsage))")
-        }
-        if menuBarConfig.showGPU {
-            parts.append("GPU \(Formatting.percent(_gpu.deviceUtilization))")
-        }
-        if menuBarConfig.showMemory {
-            parts.append("RAM \(Formatting.percent(_memory.usagePercent))")
-        }
-        if menuBarConfig.showDisk, let root = _storage.rootVolume {
-            parts.append("SSD \(Formatting.percent(root.usagePercent))")
-        }
-        if menuBarConfig.showPower {
-            let watts = _powerThermal.systemPowerWatts ?? (_siliconEnergy.isAvailable ? _siliconEnergy.totalPackagePowerWatts : nil)
-            if let watts {
-                parts.append(Formatting.compactWatts(watts))
-            }
-        }
-        if menuBarConfig.showBattery {
-            if _powerThermal.hasBattery {
-                parts.append("BAT \(Formatting.percent(_powerThermal.chargePercent))")
-            } else {
-                parts.append("AC")
+        let fixed = menuBarConfig.fixedNetworkUnit
+        for metric in ordered {
+            switch metric {
+            case .network:
+                let down = Formatting.compactSpeed(_network.downloadBytesPerSec, unit: networkSpeedUnit, fixedUnit: fixed)
+                let up = Formatting.compactSpeed(_network.uploadBytesPerSec, unit: networkSpeedUnit, fixedUnit: fixed)
+                switch menuBarConfig.networkDisplayMode {
+                case .both:
+                    parts.append("↓\(down) ↑\(up)")
+                case .hideArrows:
+                    parts.append("\(down) \(up)")
+                case .activeOnly:
+                    let downActive = _network.downloadBytesPerSec >= 1
+                    let upActive = _network.uploadBytesPerSec >= 1
+                    if downActive && upActive {
+                        parts.append("↓\(down) ↑\(up)")
+                    } else if downActive {
+                        parts.append("↓\(down)")
+                    } else if upActive {
+                        parts.append("↑\(up)")
+                    } else {
+                        parts.append("↓\(down)")
+                    }
+                }
+            case .cpu:
+                parts.append("CPU \(Formatting.percent(_cpu.totalUsage))")
+            case .gpu:
+                parts.append("GPU \(Formatting.percent(_gpu.deviceUtilization))")
+            case .memory:
+                parts.append("RAM \(Formatting.percent(_memory.usagePercent))")
+            case .disk:
+                if let root = _storage.rootVolume {
+                    parts.append("SSD \(Formatting.percent(root.usagePercent))")
+                }
+            case .power:
+                let watts = _powerThermal.systemPowerWatts ?? (_siliconEnergy.isAvailable ? _siliconEnergy.totalPackagePowerWatts : nil)
+                if let watts {
+                    parts.append(Formatting.compactWatts(watts))
+                }
+            case .battery:
+                if _powerThermal.hasBattery {
+                    parts.append("BAT \(Formatting.percent(_powerThermal.chargePercent))")
+                } else {
+                    parts.append("AC")
+                }
             }
         }
         return parts.isEmpty ? nil : parts.joined(separator: "  ")
@@ -1129,6 +1154,35 @@ public final class AppState {
 
     public func syncMenuBarAppearanceIfNeeded() {
         notifyMenuBarIfNeeded(force: false)
+    }
+
+    // MARK: - Informe de diagnóstico
+
+    public func makeDiagnosticSnapshot() -> DiagnosticSnapshot {
+        DiagnosticSnapshot(
+            appVersion: updater.currentVersionString,
+            network: _network,
+            networkSpeedUnit: networkSpeedUnit,
+            cpu: _cpu,
+            gpu: _gpu,
+            memory: _memory,
+            storage: _storage,
+            powerThermal: _powerThermal,
+            siliconEnergy: _siliconEnergy,
+            topCPUProcesses: _topCPUProcesses,
+            topMemoryProcesses: _topMemoryProcesses
+        )
+    }
+
+    public func generateDiagnosticReport(format: DiagnosticReportFormat) -> String {
+        DiagnosticReportExporter.generate(format: format, snapshot: makeDiagnosticSnapshot())
+    }
+
+    public func copyDiagnosticReport(format: DiagnosticReportFormat) {
+        let report = generateDiagnosticReport(format: format)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(report, forType: .string)
     }
 
     // MARK: - Muestreo inteligente
@@ -1166,7 +1220,8 @@ public final class AppState {
             memory: _memory,
             storage: _storage,
             powerThermal: _powerThermal,
-            siliconEnergy: _siliconEnergy
+            siliconEnergy: _siliconEnergy,
+            sparklineGeneration: historyGeneration
         )
         if force || snapshot != lastMenuBarSnapshot {
             lastMenuBarSnapshot = snapshot
@@ -1459,6 +1514,9 @@ public final class AppState {
     private func apply(_ payload: SamplePayload) {
         let publish = isExpandedUIActive
         let appendHistory = payload.appendHistory
+        if appendHistory {
+            historyGeneration &+= 1
+        }
 
         if let net = payload.network {
             if _network != net {
@@ -1716,6 +1774,22 @@ public final class AppState {
 
     private static func loadMenuBarConfig(from defaults: UserDefaults) -> MenuBarConfig {
         let hasSaved = defaults.object(forKey: DefaultsKey.showNetwork) != nil
+        let rawOrder = defaults.stringArray(forKey: DefaultsKey.order) ?? []
+        let parsedOrder = rawOrder.compactMap(MenuBarMetric.init(rawValue:))
+        var parsedStyles: [MenuBarMetric: MenuBarMetricStyle] = [:]
+        if let dict = defaults.dictionary(forKey: DefaultsKey.styles) as? [String: String] {
+            for (k, v) in dict {
+                if let metric = MenuBarMetric(rawValue: k), let style = MenuBarMetricStyle(rawValue: v) {
+                    parsedStyles[metric] = style
+                }
+            }
+        }
+        let fixedNet = defaults.bool(forKey: DefaultsKey.fixedNetworkUnit)
+        let displayMode =
+            defaults.string(forKey: DefaultsKey.networkDisplayMode).flatMap(NetworkDisplayMode.init(rawValue:))
+            ?? .both
+        let alertColors = defaults.bool(forKey: DefaultsKey.enableAlertColors)
+
         if !hasSaved {
             return MenuBarConfig(
                 showNetwork: true,
@@ -1724,7 +1798,12 @@ public final class AppState {
                 showMemory: false,
                 showDisk: false,
                 showPower: false,
-                showBattery: false
+                showBattery: false,
+                order: parsedOrder,
+                styles: parsedStyles,
+                fixedNetworkUnit: fixedNet,
+                networkDisplayMode: displayMode,
+                enableAlertColors: alertColors
             )
         }
         return MenuBarConfig(
@@ -1734,7 +1813,12 @@ public final class AppState {
             showMemory: defaults.bool(forKey: DefaultsKey.showMemory),
             showDisk: defaults.bool(forKey: DefaultsKey.showDisk),
             showPower: defaults.bool(forKey: DefaultsKey.showPower),
-            showBattery: defaults.bool(forKey: DefaultsKey.showBattery)
+            showBattery: defaults.bool(forKey: DefaultsKey.showBattery),
+            order: parsedOrder,
+            styles: parsedStyles,
+            fixedNetworkUnit: fixedNet,
+            networkDisplayMode: displayMode,
+            enableAlertColors: alertColors
         )
     }
 
@@ -1746,6 +1830,14 @@ public final class AppState {
         defaults.set(menuBarConfig.showDisk, forKey: DefaultsKey.showDisk)
         defaults.set(menuBarConfig.showPower, forKey: DefaultsKey.showPower)
         defaults.set(menuBarConfig.showBattery, forKey: DefaultsKey.showBattery)
+        defaults.set(menuBarConfig.normalizedOrder.map(\.rawValue), forKey: DefaultsKey.order)
+        let stylesDict = Dictionary(
+            uniqueKeysWithValues: menuBarConfig.styles.map { ($0.key.rawValue, $0.value.rawValue) }
+        )
+        defaults.set(stylesDict, forKey: DefaultsKey.styles)
+        defaults.set(menuBarConfig.fixedNetworkUnit, forKey: DefaultsKey.fixedNetworkUnit)
+        defaults.set(menuBarConfig.networkDisplayMode.rawValue, forKey: DefaultsKey.networkDisplayMode)
+        defaults.set(menuBarConfig.enableAlertColors, forKey: DefaultsKey.enableAlertColors)
         syncSamplingPlan()
         notifyMenuBarIfNeeded(force: true)
         if menuBarConfig.hasAnyEnabled {

@@ -3,76 +3,194 @@ import MacPulseCore
 
 struct SettingsPopoverView: View {
     @Bindable var appState: AppState
+    @State private var draggedMetric: MenuBarMetric?
+    @State private var dropTargetMetric: MenuBarMetric?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Visible en la barra de menú")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            VStack(spacing: 6) {
-                Toggle("Velocidad de red (↓ / ↑)", isOn: $appState.menuBarConfig.showNetwork)
-                Toggle("Uso de CPU (%)", isOn: $appState.menuBarConfig.showCPU)
-                Toggle("Uso de GPU (%)", isOn: $appState.menuBarConfig.showGPU)
-                Toggle("Memoria RAM (%)", isOn: $appState.menuBarConfig.showMemory)
-                Toggle("Almacenamiento principal (%)", isOn: $appState.menuBarConfig.showDisk)
-                Toggle("Consumo energético (W)", isOn: $appState.menuBarConfig.showPower)
-                Toggle("Batería (%)", isOn: $appState.menuBarConfig.showBattery)
-            }
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .font(.callout)
-
-            Divider()
-                .padding(.vertical, 2)
-
-            VStack(alignment: .leading, spacing: 5) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Unidad de red")
+                    Text("Barra de menú (arrastra para reordenar)")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Picker("", selection: $appState.networkSpeedUnit) {
-                        Text("MB/s").tag(NetworkSpeedUnit.bytes)
-                        Text("Mbps").tag(NetworkSpeedUnit.bits)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .frame(width: 132)
                 }
 
-                Text("Elige entre bytes por segundo (MB/s) o bits por segundo (Mbps).")
+                VStack(spacing: 4) {
+                    ForEach(appState.menuBarConfig.normalizedOrder) { metric in
+                        MenuBarMetricSettingRow(
+                            metric: metric,
+                            isEnabled: Binding(
+                                get: { appState.menuBarConfig.isEnabled(metric) },
+                                set: { appState.menuBarConfig.setEnabled(metric, $0) }
+                            ),
+                            style: Binding(
+                                get: { appState.menuBarConfig.style(for: metric) },
+                                set: { appState.menuBarConfig.setStyle($0, for: metric) }
+                            ),
+                            isDropTarget: dropTargetMetric == metric && draggedMetric != metric
+                        )
+                        .draggable(metric.rawValue) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "line.3.horizontal")
+                                    .font(.caption2)
+                                Text(metric.displayName)
+                                    .font(.caption.weight(.medium))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                            .onAppear { draggedMetric = metric }
+                        }
+                        .dropDestination(for: String.self) { items, _ in
+                            defer {
+                                draggedMetric = nil
+                                dropTargetMetric = nil
+                            }
+                            guard let raw = items.first,
+                                let source = MenuBarMetric(rawValue: raw),
+                                source != metric
+                            else { return false }
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                appState.menuBarConfig.moveMetric(source, before: metric)
+                            }
+                            return true
+                        } isTargeted: { targeted in
+                            dropTargetMetric = targeted ? metric : (dropTargetMetric == metric ? nil : dropTargetMetric)
+                        }
+                    }
+                }
+
+                Toggle("Color de alerta en barra de menú", isOn: $appState.menuBarConfig.enableAlertColors)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.callout)
+                    .padding(.top, 2)
+
+                Text("Monocromo nativo en reposo; cambia a ámbar/rojo solo ante carga o presión crítica.")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Red en barra de menú")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    HStack {
+                        Text("Unidad")
+                            .font(.callout)
+                        Spacer()
+                        Picker("", selection: $appState.networkSpeedUnit) {
+                            Text("MB/s").tag(NetworkSpeedUnit.bytes)
+                            Text("Mbps").tag(NetworkSpeedUnit.bits)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 132)
+                    }
+
+                    HStack {
+                        Text("Formato")
+                            .font(.callout)
+                        Spacer()
+                        Picker("", selection: $appState.menuBarConfig.networkDisplayMode) {
+                            ForEach(NetworkDisplayMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(width: 132)
+                    }
+
+                    Toggle(
+                        "Unidad fija (siempre \(appState.networkSpeedUnit.label))",
+                        isOn: $appState.menuBarConfig.fixedNetworkUnit
+                    )
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.callout)
+                }
+
+                Text("Con el popover y la ventana cerrados, MacPulse solo muestrea las métricas activas arriba para ahorrar batería.")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                LaunchAtLoginSettingsSection(launchAtLogin: appState.launchAtLogin)
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                TVRemoteSettingsSection(tvRemote: appState.tvRemote)
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                UpdatesSettingsSection(updater: appState.updater)
             }
-
-            Text("Con el popover y la ventana cerrados, MacPulse solo muestrea las métricas activas arriba para ahorrar batería.")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Divider()
-                .padding(.vertical, 2)
-
-            LaunchAtLoginSettingsSection(launchAtLogin: appState.launchAtLogin)
-
-            Divider()
-                .padding(.vertical, 2)
-
-            TVRemoteSettingsSection(tvRemote: appState.tvRemote)
-
-            Divider()
-                .padding(.vertical, 2)
-
-            UpdatesSettingsSection(updater: appState.updater)
+            .padding(11)
         }
-        .padding(11)
+        .frame(maxHeight: 470)
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+        )
+    }
+}
+
+private struct MenuBarMetricSettingRow: View {
+    let metric: MenuBarMetric
+    @Binding var isEnabled: Bool
+    @Binding var style: MenuBarMetricStyle
+    let isDropTarget: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .frame(width: 12)
+                .help("Arrastra para cambiar el orden")
+
+            Toggle(metric.displayName, isOn: $isEnabled)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.callout)
+
+            Spacer(minLength: 4)
+
+            if isEnabled && metric.availableStyles.count > 1 {
+                Picker("", selection: $style) {
+                    ForEach(metric.availableStyles) { option in
+                        Text(option.displayName).tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .controlSize(.mini)
+                .frame(width: 78)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isDropTarget ? Color.accentColor.opacity(0.14) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(isDropTarget ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
         )
     }
 }

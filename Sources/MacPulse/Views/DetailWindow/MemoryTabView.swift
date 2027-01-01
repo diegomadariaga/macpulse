@@ -3,6 +3,7 @@ import MacPulseCore
 
 struct MemoryTabView: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -18,7 +19,7 @@ struct MemoryTabView: View {
                 MemoryPressureHeaderBadge(appState: appState)
             }
 
-            MemoryPhysicalCard(appState: appState)
+            MemoryPhysicalCard(appState: appState, historyWindow: historyWindow)
             TopMemoryProcessesCard(appState: appState)
         }
     }
@@ -34,6 +35,7 @@ private struct MemoryPressureHeaderBadge: View {
 
 private struct MemoryPhysicalCard: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
 
     var body: some View {
         MetricCard(
@@ -68,9 +70,13 @@ private struct MemoryPhysicalCard: View {
             .padding(.top, 2)
 
             SparklineView(
-                series: [SparklineSeries(values: appState.memoryHistory, color: .teal)],
+                series: [SparklineSeries(values: appState.memoryValues(for: historyWindow), color: .teal, label: "RAM")],
                 maxValue: 100,
-                showGrid: true
+                showGrid: true,
+                interactive: true,
+                sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                valueFormatter: { Formatting.percent($0, decimals: 1) },
+                showPeakLabel: true
             )
             .frame(height: 115)
             .padding(.top, 4)

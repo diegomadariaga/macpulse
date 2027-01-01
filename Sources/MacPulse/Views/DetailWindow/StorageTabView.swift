@@ -9,6 +9,7 @@ final class StorageTabUIState {
 
 struct StorageTabView: View {
     @Bindable var appState: AppState
+    let historyWindow: HistoryWindow
     @Bindable var uiState: StorageTabUIState
     @Bindable var scannerUIState: DiskScannerUIState
 
@@ -39,7 +40,7 @@ struct StorageTabView: View {
             }
 
             // Actividad I/O en vivo (aislada para no re-evaluar el escáner cada segundo)
-            DiskIOCardView(appState: appState)
+            DiskIOCardView(appState: appState, historyWindow: historyWindow)
 
             // Volúmenes montados
             MountedVolumesCardView(appState: appState, uiState: uiState)
@@ -52,10 +53,11 @@ struct StorageTabView: View {
 
 private struct DiskIOCardView: View {
     @Bindable var appState: AppState
+    let historyWindow: HistoryWindow
 
     var body: some View {
         MetricCard(
-            title: "Actividad de disco (I/O en vivo)",
+            title: "Actividad de disco (\(historyWindow.displayTitle))",
             systemImage: "waveform.path.ecg",
             accent: .orange
         ) {
@@ -83,11 +85,20 @@ private struct DiskIOCardView: View {
 
             SparklineView(
                 series: [
-                    SparklineSeries(values: appState.diskReadHistory, color: .blue),
-                    SparklineSeries(values: appState.diskWriteHistory, color: .orange, fillOpacity: 0.14)
+                    SparklineSeries(values: appState.diskReadValues(for: historyWindow), color: .blue, label: "Lectura"),
+                    SparklineSeries(
+                        values: appState.diskWriteValues(for: historyWindow),
+                        color: .orange,
+                        fillOpacity: 0.14,
+                        label: "Escritura"
+                    )
                 ],
                 minCeiling: 1024 * 1024,
-                showGrid: true
+                showGrid: true,
+                interactive: true,
+                sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                valueFormatter: { Formatting.speed($0) },
+                showPeakLabel: true
             )
             .frame(height: 95)
         }
