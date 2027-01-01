@@ -514,9 +514,11 @@ public final class AppState {
         didSet {
             guard isDetailWindowVisible != oldValue else { return }
             syncSamplingPlan()
+            syncNetworkDiagnosticsLoop()
             tvRemote.setExpandedUIActive(isExpandedUIActive)
             if isDetailWindowVisible {
                 flushPendingObservationsIfNeeded()
+                networkUsageSummary = networkUsageStore.summary()
                 triggerImmediateSample(forceVolumeRefresh: true)
             }
         }
@@ -548,12 +550,52 @@ public final class AppState {
         coordinator.isTimerActive
     }
 
-    // MARK: - Escáner de carpetas grandes
+    // MARK: - Escáner de carpetas grandes y almacenamiento 2.0
     public var isScanning: Bool = false
     public var drillingDownURL: URL?
     public var scanProgress: DiskScanProgress?
     public var scanResult: DiskScanResult?
     public var scanError: String?
+    public var nvmeSMARTDevices: [NVMeSMARTHealth] = []
+    public var cleanupPresets: [CleanupPresetItem] = []
+    public var isAnalyzingPresets: Bool = false
+    public var presetsError: String?
+
+    // MARK: - Diagnóstico de red, acumulado histórico y procesos opt-in
+    public var networkDiagnostics: NetworkDiagnosticsSnapshot = .empty
+    public var networkUsageSummary: NetworkUsageSummary = .empty
+    public var publicIPState: PublicIPState = .idle
+
+    public var latencyDNSTarget: String {
+        didSet {
+            guard latencyDNSTarget != oldValue else { return }
+            let cleaned = latencyDNSTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+            let value = cleaned.isEmpty ? NetworkDiagnosticsMonitor.defaultDNSTarget : cleaned
+            if value != latencyDNSTarget {
+                latencyDNSTarget = value
+                return
+            }
+            defaults.set(value, forKey: DefaultsKey.latencyDNSTarget)
+            networkDiagnosticsMonitor.resetTrackers()
+            if needsNetworkDiagnostics && isDetailWindowVisible {
+                restartNetworkDiagnosticsLoop()
+            }
+        }
+    }
+
+    public var allowProcessTermination: Bool {
+        didSet {
+            guard allowProcessTermination != oldValue else { return }
+            defaults.set(allowProcessTermination, forKey: DefaultsKey.allowProcessTermination)
+        }
+    }
+
+    @ObservationIgnored public var needsNetworkDiagnostics: Bool = false {
+        didSet {
+            guard needsNetworkDiagnostics != oldValue else { return }
+            syncNetworkDiagnosticsLoop()
+        }
+    }
 
     // MARK: - Inicio automático, actualizaciones y control remoto TV
     public let launchAtLogin: LaunchAtLoginController
@@ -567,11 +609,14 @@ public final class AppState {
 
     // MARK: - Motores privados
     private let networkMonitor = NetworkMonitor()
+    private let networkDiagnosticsMonitor = NetworkDiagnosticsMonitor()
+    private let networkUsageStore: NetworkUsageStore
     private let cpuMonitor = CPUMonitor()
     private let gpuMonitor = GPUMonitor()
     private let memoryMonitor = MemoryMonitor()
     private let processMonitor = ProcessMonitor()
     private let storageMonitor = StorageMonitor()
+    private let nvmeSMARTMonitor = NVMeSMARTMonitor()
     private let powerThermalMonitor = PowerThermalMonitor()
     private let siliconEnergyMonitor = SiliconEnergyMonitor()
     private let diskScanner = DiskScanner()
@@ -580,6 +625,9 @@ public final class AppState {
     private let coordinator = SamplerCoordinator()
     private var scanTask: Task<Void, Never>?
     private var drillDownTask: Task<Void, Never>?
+    private var presetsTask: Task<Void, Never>?
+    private var networkDiagnosticsTask: Task<Void, Never>?
+    private var publicIPTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var workspaceObservers: [NSObjectProtocol] = []
     @ObservationIgnored private let workspaceNotificationCenter = NSWorkspace.shared.notificationCenter
 
@@ -759,15 +807,23 @@ public final class AppState {
         static let networkDisplayMode = "macpulse.menubar.networkDisplayMode"
         static let enableAlertColors = "macpulse.menubar.enableAlertColors"
         static let networkSpeedUnit = "macpulse.network.speedUnit"
+        static let latencyDNSTarget = "macpulse.network.latencyDNSTarget"
+        static let allowProcessTermination = "macpulse.processes.allowTermination"
     }
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard, networkUsageStorageURL: URL? = nil) {
         self.defaults = defaults
+        self.networkUsageStore = NetworkUsageStore(storageURL: networkUsageStorageURL)
         self.launchAtLogin = LaunchAtLoginController()
         self.updater = UpdateController(defaults: defaults)
         self.tvRemote = TVRemoteController(defaults: defaults)
         self.menuBarConfig = Self.loadMenuBarConfig(from: defaults)
         self.networkSpeedUnit = Self.loadNetworkSpeedUnit(from: defaults)
+        let savedDNS = defaults.string(forKey: DefaultsKey.latencyDNSTarget)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.latencyDNSTarget = (savedDNS?.isEmpty == false) ? savedDNS! : NetworkDiagnosticsMonitor.defaultDNSTarget
+        self.allowProcessTermination = defaults.bool(forKey: DefaultsKey.allowProcessTermination)
+        self.networkUsageSummary = self.networkUsageStore.summary()
+        self.cleanupPresets = StorageCleanupPresets.defaultPresets()
         observeWorkspaceEvents()
         syncSamplingPlan()
     }
@@ -800,6 +856,7 @@ public final class AppState {
         guard isNowSuspended != wasSuspended else { return }
 
         syncSamplingPlan()
+        syncNetworkDiagnosticsLoop()
         tvRemote.setSystemSuspended(isNowSuspended)
         if !isNowSuspended {
             siliconEnergyMonitor.resetBaseline()
@@ -816,6 +873,7 @@ public final class AppState {
         triggerImmediateSample(forceVolumeRefresh: false)
 
         let netMon = networkMonitor
+        let netStore = networkUsageStore
         let cpuMon = cpuMonitor
         let gpuMon = gpuMonitor
         let memMon = memoryMonitor
@@ -834,6 +892,7 @@ public final class AppState {
                 Self.drainPendingImmediateSamples(
                     target: self,
                     networkMonitor: netMon,
+                    networkUsageStore: netStore,
                     cpuMonitor: cpuMon,
                     gpuMonitor: gpuMon,
                     memoryMonitor: memMon,
@@ -862,6 +921,7 @@ public final class AppState {
             if needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses || needPowerThermal || needSiliconEnergy {
                 let payload = Self.collectSample(
                     networkMonitor: netMon,
+                    networkUsageStore: netStore,
                     cpuMonitor: cpuMon,
                     gpuMonitor: gpuMon,
                     memoryMonitor: memMon,
@@ -896,6 +956,7 @@ public final class AppState {
             Self.drainPendingImmediateSamples(
                 target: self,
                 networkMonitor: netMon,
+                networkUsageStore: netStore,
                 cpuMonitor: cpuMon,
                 gpuMonitor: gpuMon,
                 memoryMonitor: memMon,
@@ -916,12 +977,159 @@ public final class AppState {
         drillDownTask?.cancel()
         drillDownTask = nil
         drillingDownURL = nil
+        presetsTask?.cancel()
+        presetsTask = nil
+        isAnalyzingPresets = false
+        networkDiagnosticsTask?.cancel()
+        networkDiagnosticsTask = nil
+        publicIPTask?.cancel()
+        publicIPTask = nil
+        networkUsageStore.flush()
         removeWorkspaceObservers()
     }
 
     public func resetNetworkSession() {
         networkMonitor.resetSessionTotals()
         triggerImmediateSample(forceVolumeRefresh: false)
+    }
+
+    // MARK: - Diagnóstico de red, IP pública opt-in y acumulado histórico
+
+    public func fetchPublicIP() {
+        publicIPTask?.cancel()
+        publicIPState = .loading
+        publicIPTask = Task { [weak self] in
+            do {
+                let ip = try await NetworkDiagnosticsMonitor.fetchPublicIP()
+                await MainActor.run { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    self.publicIPState = .loaded(ip)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.publicIPState = .failed("No se pudo consultar la IP pública.")
+                }
+            }
+        }
+    }
+
+    public func clearPublicIP() {
+        publicIPTask?.cancel()
+        publicIPTask = nil
+        publicIPState = .idle
+    }
+
+    public func resetNetworkUsageHistory() {
+        networkUsageStore.reset()
+        networkUsageSummary = networkUsageStore.summary()
+    }
+
+    public func copyToClipboard(_ value: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(value, forType: .string)
+    }
+
+    private func syncNetworkDiagnosticsLoop() {
+        if needsNetworkDiagnostics && isDetailWindowVisible && !isSamplingSuspended {
+            if networkDiagnosticsTask == nil {
+                restartNetworkDiagnosticsLoop()
+            }
+        } else {
+            networkDiagnosticsTask?.cancel()
+            networkDiagnosticsTask = nil
+        }
+    }
+
+    private func restartNetworkDiagnosticsLoop() {
+        networkDiagnosticsTask?.cancel()
+        let monitor = networkDiagnosticsMonitor
+        networkDiagnosticsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let targetDNS = self.latencyDNSTarget
+                let snapshot = await monitor.sampleDiagnostics(dnsTarget: targetDNS)
+                guard !Task.isCancelled else { return }
+                self.networkDiagnostics = snapshot
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    // MARK: - Acciones seguras sobre procesos (opt-in)
+
+    @discardableResult
+    public func terminateProcess(pid: Int32, signal: ProcessTerminationSignal) -> Result<Void, ProcessActionError> {
+        guard allowProcessTermination else {
+            return .failure(.permissionDenied)
+        }
+        let result = ProcessActions.sendSignal(signal, to: pid)
+        if case .success = result {
+            triggerImmediateSample(forceVolumeRefresh: false)
+        }
+        return result
+    }
+
+    // MARK: - Salud NVMe SMART y presets de limpieza (bajo demanda)
+
+    public func refreshNVMeSMART(force: Bool = false) {
+        let monitor = nvmeSMARTMonitor
+        samplingQueue.async { [weak self] in
+            let devices = monitor.sample(force: force)
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.nvmeSMARTDevices = devices
+                }
+            }
+        }
+    }
+
+    public func analyzeCleanupPresets() {
+        presetsTask?.cancel()
+        isAnalyzingPresets = true
+        presetsError = nil
+        let initial = StorageCleanupPresets.defaultPresets()
+        cleanupPresets = initial
+        let scanner = diskScanner
+        presetsTask = Task { [weak self] in
+            do {
+                let analyzed = try await StorageCleanupPresets.analyzePresets(initial, using: scanner)
+                await MainActor.run { [weak self] in
+                    guard let self, !Task.isCancelled else { return }
+                    self.cleanupPresets = analyzed
+                    self.isAnalyzingPresets = false
+                }
+            } catch is CancellationError {
+                await MainActor.run { [weak self] in
+                    self?.isAnalyzingPresets = false
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.isAnalyzingPresets = false
+                    self?.presetsError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    public func cancelCleanupPresetsAnalysis() {
+        presetsTask?.cancel()
+        presetsTask = nil
+        isAnalyzingPresets = false
+    }
+
+    @discardableResult
+    public func emptyUserTrash() throws -> Int {
+        let removed = try StorageCleanupPresets.emptyTrash()
+        if let idx = cleanupPresets.firstIndex(where: { $0.isTrash }) {
+            cleanupPresets[idx].sizeBytes = 0
+            cleanupPresets[idx].itemCount = 0
+        }
+        triggerImmediateSample(forceVolumeRefresh: true)
+        return removed
     }
 
     public func refreshVolumesNow() {
@@ -1289,6 +1497,7 @@ public final class AppState {
 
     private nonisolated static func collectSample(
         networkMonitor: NetworkMonitor,
+        networkUsageStore: NetworkUsageStore,
         cpuMonitor: CPUMonitor,
         gpuMonitor: GPUMonitor,
         memoryMonitor: MemoryMonitor,
@@ -1309,6 +1518,12 @@ public final class AppState {
         appendHistory: Bool
     ) -> SamplePayload {
         let netSnap = needNetwork ? networkMonitor.sample(includeDetails: expanded) : nil
+        if needNetwork {
+            let deltas = networkMonitor.drainUsageDeltas()
+            if !deltas.isEmpty {
+                networkUsageStore.record(deltas: deltas)
+            }
+        }
         let cpuSnap = needCPU ? cpuMonitor.sample(includePerCore: expanded) : nil
         let gpuSnap = needGPU ? gpuMonitor.sample() : nil
         let memSnap = needMemory ? memoryMonitor.sample(includeExtendedDetails: expanded) : nil
@@ -1322,7 +1537,7 @@ public final class AppState {
             ) : nil
         let pwrSnap = needPowerThermal ? powerThermalMonitor.sample(includeThermalDetails: expanded) : nil
         let silSnap = needSiliconEnergy ? siliconEnergyMonitor.sample() : nil
-        let procSnap = needProcesses ? processMonitor.sample(topCount: 8) : nil
+        let procSnap = needProcesses ? processMonitor.sample(topCount: 40) : nil
 
         return SamplePayload(
             network: netSnap,
@@ -1341,6 +1556,7 @@ public final class AppState {
     private nonisolated static func drainPendingImmediateSamples(
         target: AppState?,
         networkMonitor: NetworkMonitor,
+        networkUsageStore: NetworkUsageStore,
         cpuMonitor: CPUMonitor,
         gpuMonitor: GPUMonitor,
         memoryMonitor: MemoryMonitor,
@@ -1374,6 +1590,7 @@ public final class AppState {
 
             let payload = Self.collectSample(
                 networkMonitor: networkMonitor,
+                networkUsageStore: networkUsageStore,
                 cpuMonitor: cpuMonitor,
                 gpuMonitor: gpuMonitor,
                 memoryMonitor: memoryMonitor,
@@ -1427,6 +1644,7 @@ public final class AppState {
         }
 
         let netMon = networkMonitor
+        let netStore = networkUsageStore
         let cpuMon = cpuMonitor
         let gpuMon = gpuMonitor
         let memMon = memoryMonitor
@@ -1464,6 +1682,7 @@ public final class AppState {
                 {
                     let payload = Self.collectSample(
                         networkMonitor: netMon,
+                        networkUsageStore: netStore,
                         cpuMonitor: cpuMon,
                         gpuMonitor: gpuMon,
                         memoryMonitor: memMon,
@@ -1499,6 +1718,7 @@ public final class AppState {
             Self.drainPendingImmediateSamples(
                 target: self,
                 networkMonitor: netMon,
+                networkUsageStore: netStore,
                 cpuMonitor: cpuMon,
                 gpuMonitor: gpuMon,
                 memoryMonitor: memMon,
@@ -1525,6 +1745,12 @@ public final class AppState {
                 } else {
                     _network = net
                     pendingObservations.insert(.network)
+                }
+            }
+            if publish {
+                let updatedUsage = networkUsageStore.summary()
+                if networkUsageSummary != updatedUsage {
+                    networkUsageSummary = updatedUsage
                 }
             }
             if appendHistory {

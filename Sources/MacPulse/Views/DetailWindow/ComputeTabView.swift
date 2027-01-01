@@ -22,7 +22,7 @@ struct ComputeTabView: View {
                 aneValues: appState.anePowerValues(for: historyWindow),
                 historyWindow: historyWindow
             )
-            TopProcessesCard(appState: appState)
+            ProcessExplorerCard(appState: appState, sortBy: .cpu)
         }
     }
 }
@@ -157,61 +157,6 @@ private struct GPUCard: View {
                 showPeakLabel: true
             )
             .frame(height: 95)
-        }
-    }
-}
-
-private struct TopProcessesCard: View {
-    let appState: AppState
-
-    var body: some View {
-        MetricCard(
-            title: "Top procesos por CPU",
-            systemImage: "list.number",
-            accent: .indigo,
-            trailingText: "Procesos del usuario"
-        ) {
-            if appState.topCPUProcesses.isEmpty {
-                Text("Recopilando procesos...")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            } else {
-                VStack(spacing: 6) {
-                    HStack {
-                        Text("Proceso").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("PID").frame(width: 60, alignment: .trailing)
-                        Text("CPU").frame(width: 72, alignment: .trailing)
-                        Text("RAM").frame(width: 82, alignment: .trailing)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                    Divider()
-
-                    ForEach(appState.topCPUProcesses) { proc in
-                        HStack {
-                            Text(proc.name)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            Text("\(proc.pid)")
-                                .foregroundStyle(.secondary)
-                                .frame(width: 60, alignment: .trailing)
-                            Text(String(format: "%.1f%%", proc.cpuPercent))
-                                .fontWeight(.semibold)
-                                .foregroundStyle(proc.cpuPercent > 50 ? .orange : .primary)
-                                .frame(width: 72, alignment: .trailing)
-                            Text(Formatting.memoryBytes(proc.memoryBytes))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 82, alignment: .trailing)
-                        }
-                        .font(.system(size: 12))
-                        .monospacedDigit()
-                        .padding(.vertical, 2)
-                        .help(proc.path ?? proc.name)
-                    }
-                }
-            }
         }
     }
 }

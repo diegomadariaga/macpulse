@@ -13,6 +13,8 @@ public final class ProcessMonitor: @unchecked Sendable {
     private struct CachedProcessMeta {
         let name: String
         let path: String?
+        let bundlePath: String?
+        let groupName: String
         let startAbsTime: UInt64
     }
 
@@ -160,8 +162,9 @@ public final class ProcessMonitor: @unchecked Sendable {
                 }
             }
 
+            let runningApp = NSRunningApplication(processIdentifier: pid)
             var procName = ""
-            if let localized = NSRunningApplication(processIdentifier: pid)?.localizedName, !localized.isEmpty {
+            if let localized = runningApp?.localizedName, !localized.isEmpty {
                 procName = localized
             } else if let resolvedPath {
                 procName = (resolvedPath as NSString).lastPathComponent
@@ -183,7 +186,18 @@ public final class ProcessMonitor: @unchecked Sendable {
                 procName = "PID \(pid)"
             }
 
-            let meta = CachedProcessMeta(name: procName, path: resolvedPath, startAbsTime: startAbsTime)
+            let outerFromPath = ProcessGrouping.extractOuterAppBundle(from: resolvedPath)
+            let outerFromApp = ProcessGrouping.extractOuterAppBundle(from: runningApp?.bundleURL?.path)
+            let bundlePath = outerFromPath?.bundlePath ?? outerFromApp?.bundlePath
+            let groupName = outerFromPath?.appName ?? outerFromApp?.appName ?? procName
+
+            let meta = CachedProcessMeta(
+                name: procName,
+                path: resolvedPath,
+                bundlePath: bundlePath,
+                groupName: groupName,
+                startAbsTime: startAbsTime
+            )
             cachedMeta[pid] = meta
             return meta
         }
@@ -195,7 +209,9 @@ public final class ProcessMonitor: @unchecked Sendable {
                 name: meta.name,
                 path: meta.path,
                 cpuPercent: entry.cpuPercent,
-                memoryBytes: entry.memoryBytes
+                memoryBytes: entry.memoryBytes,
+                bundlePath: meta.bundlePath,
+                groupName: meta.groupName
             )
         }
 
@@ -206,7 +222,9 @@ public final class ProcessMonitor: @unchecked Sendable {
                 name: meta.name,
                 path: meta.path,
                 cpuPercent: entry.cpuPercent,
-                memoryBytes: entry.memoryBytes
+                memoryBytes: entry.memoryBytes,
+                bundlePath: meta.bundlePath,
+                groupName: meta.groupName
             )
         }
 

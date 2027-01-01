@@ -304,14 +304,34 @@ public struct ProcessSample: Identifiable, Sendable, Equatable {
     public let pid: Int32
     public let name: String
     public let path: String?
+    public let bundlePath: String?
+    public let groupName: String
     public let cpuPercent: Double
     public let memoryBytes: UInt64
 
-    public init(pid: Int32, name: String, path: String?, cpuPercent: Double, memoryBytes: UInt64) {
+    public init(
+        pid: Int32,
+        name: String,
+        path: String?,
+        cpuPercent: Double,
+        memoryBytes: UInt64,
+        bundlePath: String? = nil,
+        groupName: String? = nil
+    ) {
         self.id = pid
         self.pid = pid
         self.name = name
         self.path = path
+        if let bundlePath {
+            self.bundlePath = bundlePath
+            self.groupName = groupName ?? ProcessGrouping.extractOuterAppBundle(from: bundlePath)?.appName ?? name
+        } else if let extracted = ProcessGrouping.extractOuterAppBundle(from: path) {
+            self.bundlePath = extracted.bundlePath
+            self.groupName = groupName ?? extracted.appName
+        } else {
+            self.bundlePath = nil
+            self.groupName = groupName ?? name
+        }
         self.cpuPercent = cpuPercent
         self.memoryBytes = memoryBytes
     }

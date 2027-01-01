@@ -149,10 +149,10 @@ struct DetailWindowView: View {
         }
         .frame(minWidth: 780, minHeight: 540)
         .onAppear {
-            syncProcessSampling(for: windowState.selectedTab)
+            syncActiveTabNeeds(for: windowState.selectedTab)
         }
         .onChange(of: windowState.selectedTab) { _, newTab in
-            syncProcessSampling(for: newTab)
+            syncActiveTabNeeds(for: newTab)
         }
         .onChange(of: appState.tvRemote.isEnabled) { _, isEnabled in
             if !isEnabled && windowState.selectedTab == .tv {
@@ -161,12 +161,17 @@ struct DetailWindowView: View {
         }
         .onDisappear {
             appState.needsProcessSampling = false
+            appState.needsNetworkDiagnostics = false
             feedbackTask?.cancel()
         }
     }
 
-    private func syncProcessSampling(for tab: DetailTab) {
+    private func syncActiveTabNeeds(for tab: DetailTab) {
         appState.needsProcessSampling = (tab == .compute || tab == .memory)
+        appState.needsNetworkDiagnostics = (tab == .network)
+        if tab == .storage {
+            appState.refreshNVMeSMART()
+        }
     }
 
     private func showFeedback(_ text: String) {

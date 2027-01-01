@@ -78,7 +78,7 @@ else
     fi
 
     swiftc "${SWIFTC_OPT_FLAGS[@]}" -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
-        -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework Security \
+        -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework CoreWLAN -framework Security \
         -emit-module -emit-object -parse-as-library \
         -module-name MacPulseCore \
         -emit-module-path "$DIRECT_DIR/MacPulseCore.swiftmodule" \
@@ -87,7 +87,7 @@ else
 
     swiftc "${SWIFTC_OPT_FLAGS[@]}" -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
         -I "$DIRECT_DIR" \
-        -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework Security \
+        -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework CoreWLAN -framework Security \
         -parse-as-library \
         "$DIRECT_DIR/MacPulseCore.o" \
         "${APP_FILES[@]}" \

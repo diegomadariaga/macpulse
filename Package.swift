@@ -23,6 +23,7 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("IOKit"),
                 .linkedFramework("Network"),
+                .linkedFramework("CoreWLAN"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("Security")
             ]

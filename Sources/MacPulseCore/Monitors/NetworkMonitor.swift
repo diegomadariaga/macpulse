@@ -24,6 +24,7 @@ public final class NetworkMonitor: @unchecked Sendable {
     private var lastMetricsIncludesDetails = false
     private var lastInterfaceDownRates: [String: Double] = [:]
     private var lastInterfaceUpRates: [String: Double] = [:]
+    private var pendingUsageDeltas: [String: (download: UInt64, upload: UInt64)] = [:]
     private var rawCounters: [String: CounterSample] = [:]
     private var ipAddresses: [String: String] = [:]
     private var ipv4Addresses: [String: String] = [:]
@@ -227,6 +228,10 @@ public final class NetworkMonitor: @unchecked Sendable {
                 if let prev {
                     deltaIn = Self.counterDelta(current: counter.inBytes, previous: prev.inBytes)
                     deltaOut = Self.counterDelta(current: counter.outBytes, previous: prev.outBytes)
+                    if deltaIn > 0 || deltaOut > 0 {
+                        let existing = pendingUsageDeltas[name] ?? (0, 0)
+                        pendingUsageDeltas[name] = (existing.download &+ deltaIn, existing.upload &+ deltaOut)
+                    }
                 }
 
                 sessionInTotals[name, default: 0] &+= deltaIn
@@ -412,6 +417,15 @@ public final class NetworkMonitor: @unchecked Sendable {
 
     private func shouldTrack(_ name: String) -> Bool {
         name.hasPrefix("en") || name.hasPrefix("utun") || name.hasPrefix("ppp") || name.hasPrefix("pdp_ip")
+    }
+
+    public func drainUsageDeltas() -> [String: (download: UInt64, upload: UInt64)] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !pendingUsageDeltas.isEmpty else { return [:] }
+        let drained = pendingUsageDeltas
+        pendingUsageDeltas.removeAll(keepingCapacity: true)
+        return drained
     }
 
     public func resetSessionTotals() {

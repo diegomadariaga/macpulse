@@ -23,7 +23,7 @@ TEST_FILES=()
 while IFS= read -r f; do TEST_FILES+=("$f"); done < <(find Tests/MacPulseTests -name '*.swift' | sort)
 
 swiftc -Onone -wmo -enable-testing -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
-    -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework Security \
+    -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework CoreWLAN -framework Security \
     -emit-module -emit-object -parse-as-library \
     -module-name MacPulseCore \
     -emit-module-path "$TEST_DIR/MacPulseCore.swiftmodule" \
@@ -595,7 +595,7 @@ print "}\n";
 
 swiftc -Onone -swift-version 6 -target arm64-apple-macosx14.0 -sdk "$SDK" \
     -I "$TEST_DIR" \
-    -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework Security \
+    -framework AppKit -framework SwiftUI -framework IOKit -framework Network -framework CoreWLAN -framework Security \
     -parse-as-library \
     "$TEST_DIR/MacPulseCore.o" \
     "$TEST_DIR/XCTest.o" \
