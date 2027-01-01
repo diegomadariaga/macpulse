@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.6.0](https://github.com/diegomadariaga/macpulse/compare/v1.5.0...v1.6.0) (2027-01-01)
+
+
+### Features
+
+* add menu bar customization, extended history, and diagnostics export ([4021252](https://github.com/diegomadariaga/macpulse/commit/4021252d61c1dafdb763743d9a971ff33256951f))
+* add menu bar customization, extended history, and diagnostics export ([85b38ff](https://github.com/diegomadariaga/macpulse/commit/85b38ff60b010ab4128e94da9a7b1fc293638508))
+* add network diagnostics, process explorer, and storage 2.0 tools ([653d034](https://github.com/diegomadariaga/macpulse/commit/653d0348ecea978975a7b6278f945a780befed26))
+* add network diagnostics, process explorer, and storage 2.0 tools ([3ce02b8](https://github.com/diegomadariaga/macpulse/commit/3ce02b89542b59844190ce8b20d2f00086df974a))
+* add power, thermal, and Apple Silicon energy monitoring ([d836cac](https://github.com/diegomadariaga/macpulse/commit/d836cac938ad536edc952487081ce0c640f7725e))
+* add power, thermal, and Apple Silicon energy monitoring ([d8c0c69](https://github.com/diegomadariaga/macpulse/commit/d8c0c69883bba509c3fff6abad7bdf7686b3a02d))
+* add smart alerts, i18n, global hotkey, HUD, and macOS widgets ([a5be88a](https://github.com/diegomadariaga/macpulse/commit/a5be88a354d5479557d47a5150dee8de85d0af4f))
+* add smart alerts, i18n, global hotkey, HUD, and macOS widgets ([6012f84](https://github.com/diegomadariaga/macpulse/commit/6012f84ee74981779b3537c8ff625bf8f4e56a04))
+* harden update security, release signing, CI, and test coverage ([5606f02](https://github.com/diegomadariaga/macpulse/commit/5606f02357cfe59e09981062c86895a1466733c4))
+* harden update security, release signing, CI, and test coverage ([daff2bc](https://github.com/diegomadariaga/macpulse/commit/daff2bc2f0843040615a2beff69489f02a8f4b3a))
+
+
+### Bug Fixes
+
+* improve monitor accuracy, disk scanner, and macOS UX ([854e50f](https://github.com/diegomadariaga/macpulse/commit/854e50f96a71fd3bd26b842f30aa6558b81c558c))
+* improve monitor accuracy, disk scanner, and macOS UX ([d0e87f1](https://github.com/diegomadariaga/macpulse/commit/d0e87f1d72ed2c9e6c732e8bb2b59472062aa569))
+* **tv-remote:** use permissive signing ACL for ephemeral keychain key ([b2970f8](https://github.com/diegomadariaga/macpulse/commit/b2970f825638f13f3f99c82d0c1dcf22fbfb2bd7))
+* **tv-remote:** use permissive signing ACL for ephemeral keychain key ([8d7dddd](https://github.com/diegomadariaga/macpulse/commit/8d7dddd57bc82ae1aa65fe68f2173df3ae33a2bd))
+
 ## [1.5.0](https://github.com/diegomadariaga/macpulse/compare/v1.4.1...v1.5.0) (2026-12-31)
 
 
