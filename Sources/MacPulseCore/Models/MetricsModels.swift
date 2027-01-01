@@ -246,6 +246,14 @@ public enum MemoryPressureLevel: String, Sendable, Equatable {
     case normal = "Normal"
     case warning = "Advertencia"
     case critical = "Crítica"
+
+    public var localizedName: String {
+        switch self {
+        case .normal: return L10n.tr("pressure.normal")
+        case .warning: return L10n.tr("pressure.warning")
+        case .critical: return L10n.tr("pressure.critical")
+        }
+    }
 }
 
 public struct MemoryMetrics: Sendable, Equatable {
@@ -409,6 +417,15 @@ public enum ThermalPressureLevel: String, Sendable, Equatable {
     case serious = "Serio"
     case critical = "Crítico"
 
+    public var localizedName: String {
+        switch self {
+        case .nominal: return L10n.tr("thermal.nominal")
+        case .fair: return L10n.tr("thermal.fair")
+        case .serious: return L10n.tr("thermal.serious")
+        case .critical: return L10n.tr("thermal.critical")
+        }
+    }
+
     public static func from(_ state: ProcessInfo.ThermalState) -> ThermalPressureLevel {
         switch state {
         case .nominal: return .nominal
@@ -426,6 +443,16 @@ public enum BatteryChargingState: String, Sendable, Equatable {
     case full = "Cargada"
     case onAdapterNotCharging = "Conectado (sin carga)"
     case desktop = "Corriente AC"
+
+    public var localizedName: String {
+        switch self {
+        case .charging: return L10n.tr("battery.charging")
+        case .discharging: return L10n.tr("battery.discharging")
+        case .full: return L10n.tr("battery.charged")
+        case .onAdapterNotCharging: return L10n.tr("battery.ac")
+        case .desktop: return L10n.tr("battery.ac")
+        }
+    }
 }
 
 public struct FanSnapshot: Identifiable, Sendable, Equatable {

@@ -13,13 +13,13 @@ public enum MenuBarMetric: String, CaseIterable, Identifiable, Sendable, Equatab
 
     public var displayName: String {
         switch self {
-        case .network: return "Velocidad de red"
-        case .cpu: return "CPU"
-        case .gpu: return "GPU"
-        case .memory: return "Memoria RAM"
-        case .disk: return "Disco (SSD)"
-        case .power: return "Consumo (W)"
-        case .battery: return "Batería"
+        case .network: return L10n.tr("metric.network")
+        case .cpu: return L10n.tr("metric.cpu")
+        case .gpu: return L10n.tr("metric.gpu")
+        case .memory: return L10n.tr("metric.memory")
+        case .disk: return L10n.tr("metric.disk")
+        case .power: return L10n.tr("metric.power")
+        case .battery: return L10n.tr("metric.battery")
         }
     }
 
@@ -56,9 +56,9 @@ public enum MenuBarMetricStyle: String, CaseIterable, Identifiable, Sendable, Eq
 
     public var displayName: String {
         switch self {
-        case .text: return "Texto"
-        case .bar: return "Barra"
-        case .sparkline: return "Gráfico"
+        case .text: return L10n.tr("style.text")
+        case .bar: return L10n.tr("style.bar")
+        case .sparkline: return L10n.tr("style.sparkline")
         }
     }
 }
@@ -72,9 +72,9 @@ public enum NetworkDisplayMode: String, CaseIterable, Identifiable, Sendable, Eq
 
     public var displayName: String {
         switch self {
-        case .both: return "Ambas (↓ ↑)"
-        case .activeOnly: return "Solo activa"
-        case .hideArrows: return "Sin flechas"
+        case .both: return L10n.tr("netmode.both")
+        case .activeOnly: return L10n.tr("netmode.activeOnly")
+        case .hideArrows: return L10n.tr("netmode.hideArrows")
         }
     }
 }

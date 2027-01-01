@@ -12,6 +12,18 @@ enum DetailTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var localizedTitle: String {
+        switch self {
+        case .overview: return L10n.tr("tab.overview")
+        case .network: return L10n.tr("tab.network")
+        case .compute: return L10n.tr("tab.compute")
+        case .memory: return L10n.tr("tab.memory")
+        case .storage: return L10n.tr("tab.storage")
+        case .power: return L10n.tr("tab.power")
+        case .tv: return L10n.tr("tab.tv")
+        }
+    }
+
     var systemImage: String {
         switch self {
         case .overview: return "square.grid.2x2"
@@ -35,10 +47,12 @@ struct PopoverView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var appState: AppState
     let onOpenDetail: (DetailTab) -> Void
+    let onToggleHUD: () -> Void
     let onQuit: () -> Void
     @Bindable var uiState = PopoverUIState()
 
     var body: some View {
+        let _ = appState.localizationRevision
         VStack(spacing: 10) {
             // Cabecera
             HStack(spacing: 8) {
@@ -49,6 +63,17 @@ struct PopoverView: View {
                 Text("MacPulse")
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
+
+                Button {
+                    onToggleHUD()
+                } label: {
+                    Image(systemName: appState.isFloatingHUDVisible ? "pin.fill" : "pin")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(appState.isFloatingHUDVisible ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help(appState.isFloatingHUDVisible ? L10n.tr("popover.unpin_hud") : L10n.tr("popover.pin_hud"))
+                .accessibilityLabel(appState.isFloatingHUDVisible ? L10n.tr("popover.unpin_hud") : L10n.tr("popover.pin_hud"))
 
                 Button {
                     if reduceMotion {
@@ -72,13 +97,13 @@ struct PopoverView: View {
                     }
                 }
                 .buttonStyle(.borderless)
-                .help("Configurar MacPulse")
-                .accessibilityLabel("Configurar MacPulse")
+                .help(L10n.tr("popover.configure"))
+                .accessibilityLabel(L10n.tr("popover.configure"))
 
                 Button {
                     onOpenDetail(.overview)
                 } label: {
-                    Label("Detalle", systemImage: "macwindow")
+                    Label(L10n.tr("popover.detail"), systemImage: "macwindow")
                         .font(.system(size: 11.5, weight: .medium))
                 }
                 .buttonStyle(.bordered)
@@ -87,7 +112,7 @@ struct PopoverView: View {
             .padding(.horizontal, 2)
 
             if uiState.showSettings {
-                SettingsPopoverView(appState: appState)
+                SettingsPopoverView(appState: appState, onToggleHUD: onToggleHUD)
                     .transition(.opacity)
             } else {
                 PopoverUpdateBanner(updater: appState.updater)
@@ -115,19 +140,19 @@ struct PopoverView: View {
                             }
                         }
                     } label: {
-                        Label("Volver a métricas", systemImage: "chevron.left")
+                        Label(L10n.tr("popover.back_to_metrics"), systemImage: "chevron.left")
                             .font(.system(size: 11, weight: .medium))
                     }
                     .buttonStyle(.borderless)
                     .foregroundStyle(.secondary)
                 } else {
-                    Text("Haz clic en cualquier tarjeta para ver el detalle")
+                    Text(L10n.tr("popover.click_hint"))
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                 }
                 Spacer()
-                Button("Salir") {
+                Button(L10n.tr("popover.quit")) {
                     onQuit()
                 }
                 .buttonStyle(.borderless)
@@ -275,7 +300,7 @@ private struct PopoverNetworkCard: View {
 
     var body: some View {
         MetricCard(
-            title: "Red",
+            title: L10n.tr("tab.network"),
             systemImage: "arrow.up.arrow.down.circle.fill",
             accent: .blue,
             trailingText: appState.network.primaryInterfaceDisplayName,
@@ -350,12 +375,12 @@ private struct PopoverComputeCard: View {
 
     var body: some View {
         MetricCard(
-            title: "CPU y GPU",
+            title: L10n.tr("tab.compute"),
             systemImage: "cpu.fill",
             accent: .indigo,
             trailingText: appState.cpu.performanceCoreCount > 0
                 ? "\(appState.cpu.performanceCoreCount)P · \(appState.cpu.efficiencyCoreCount)E"
-                : "\(appState.cpu.cores.count) núcleos",
+                : L10n.tr("popover.cores_count", appState.cpu.cores.count),
             onTap: onTap
         ) {
             HStack(spacing: 12) {
@@ -427,7 +452,7 @@ private struct PopoverMemoryCard: View {
 
     var body: some View {
         MetricCard(
-            title: "Memoria RAM",
+            title: L10n.tr("popover.memory_ram"),
             systemImage: "memorychip.fill",
             accent: .teal,
             trailingText: "\(Formatting.memoryBytes(appState.memory.usedBytes)) / \(Formatting.memoryBytes(appState.memory.totalBytes))",
@@ -460,11 +485,11 @@ private struct PopoverStorageCard: View {
 
     var body: some View {
         MetricCard(
-            title: "Almacenamiento",
+            title: L10n.tr("tab.storage"),
             systemImage: "internaldrive.fill",
             accent: .orange,
             trailingText: appState.storage.rootVolume.map {
-                "\(Formatting.diskBytes($0.availableBytes)) disp."
+                "\(Formatting.diskBytes($0.availableBytes)) \(L10n.tr("popover.available_short"))"
             },
             onTap: onTap
         ) {
@@ -510,13 +535,13 @@ struct PopoverPowerCard: View {
 
         let trailing: String = {
             if power.hasBattery {
-                return "\(Formatting.percent(power.chargePercent, decimals: 0)) · \(power.chargingState.rawValue)"
+                return "\(Formatting.percent(power.chargePercent, decimals: 0)) · \(power.chargingState.localizedName)"
             }
-            return power.chargingState.rawValue
+            return power.chargingState.localizedName
         }()
 
         MetricCard(
-            title: "Energía y Térmico",
+            title: L10n.tr("tab.power"),
             systemImage: power.isCharging ? "bolt.fill" : "battery.75",
             accent: power.hasBattery && power.chargePercent <= 15 && !power.isCharging ? .red : .yellow,
             trailingText: trailing,

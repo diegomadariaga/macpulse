@@ -534,12 +534,23 @@ public final class AppState {
         }
     }
 
+    public var isFloatingHUDVisible: Bool = false {
+        didSet {
+            guard isFloatingHUDVisible != oldValue else { return }
+            syncSamplingPlan()
+            if isFloatingHUDVisible {
+                flushPendingObservationsIfNeeded()
+                triggerImmediateSample(forceVolumeRefresh: false)
+            }
+        }
+    }
+
     @ObservationIgnored private var isScreenAsleep: Bool = false
     @ObservationIgnored private var isSystemAsleep: Bool = false
     @ObservationIgnored private var isSessionInactive: Bool = false
 
     public var isExpandedUIActive: Bool {
-        isPopoverVisible || isDetailWindowVisible
+        isPopoverVisible || isDetailWindowVisible || isFloatingHUDVisible
     }
 
     public var isSamplingSuspended: Bool {
@@ -597,15 +608,43 @@ public final class AppState {
         }
     }
 
-    // MARK: - Inicio automático, actualizaciones y control remoto TV
+    // MARK: - Inicio automático, actualizaciones, alertas, idioma, atajo global y control remoto TV
     public let launchAtLogin: LaunchAtLoginController
     public let updater: UpdateController
     public let tvRemote: TVRemoteController
+    public let alerts: AlertController
+
+    public var appLanguage: AppLanguage {
+        didSet {
+            guard appLanguage != oldValue else { return }
+            defaults.set(appLanguage.rawValue, forKey: DefaultsKey.appLanguage)
+            L10n.setLanguage(appLanguage)
+            localizationRevision &+= 1
+            onLanguageChanged?()
+            notifyMenuBarIfNeeded(force: true)
+        }
+    }
+
+    public private(set) var localizationRevision: UInt64 = 0
+
+    public var globalHotkeyConfig: GlobalHotkeyConfig {
+        didSet {
+            guard globalHotkeyConfig != oldValue else { return }
+            if let data = try? JSONEncoder().encode(globalHotkeyConfig) {
+                defaults.set(data, forKey: DefaultsKey.globalHotkey)
+            }
+            onGlobalHotkeyChanged?(globalHotkeyConfig)
+        }
+    }
 
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let snapshotStore: SystemSnapshotStore
+    @ObservationIgnored private var lastWidgetSnapshotWrite: Date?
 
-    // MARK: - Callback para actualizar el NSStatusItem sin polling extra
+    // MARK: - Callbacks para NSStatusItem, atajo global e idioma sin polling extra
     @ObservationIgnored public var onMenuBarNeedsUpdate: (() -> Void)?
+    @ObservationIgnored public var onGlobalHotkeyChanged: ((GlobalHotkeyConfig) -> Void)?
+    @ObservationIgnored public var onLanguageChanged: (() -> Void)?
 
     // MARK: - Motores privados
     private let networkMonitor = NetworkMonitor()
@@ -636,9 +675,14 @@ public final class AppState {
         var needsProcesses: Bool
         var config: MenuBarConfig
         var suspended: Bool
+        var alertConfig: AlertConfig = AlertConfig()
+
+        var alertsActive: Bool {
+            alertConfig.isEnabled && alertConfig.hasAnyRuleEnabled
+        }
 
         var hasAnyWork: Bool {
-            !suspended && (expanded || config.hasAnyEnabled)
+            !suspended && (expanded || config.hasAnyEnabled || alertsActive)
         }
     }
 
@@ -809,14 +853,33 @@ public final class AppState {
         static let networkSpeedUnit = "macpulse.network.speedUnit"
         static let latencyDNSTarget = "macpulse.network.latencyDNSTarget"
         static let allowProcessTermination = "macpulse.processes.allowTermination"
+        static let appLanguage = "macpulse.app.language"
+        static let globalHotkey = "macpulse.app.globalHotkey.v1"
     }
 
-    public init(defaults: UserDefaults = .standard, networkUsageStorageURL: URL? = nil) {
+    public init(
+        defaults: UserDefaults = .standard,
+        networkUsageStorageURL: URL? = nil,
+        snapshotStorageURL: URL? = nil,
+        alertDeliverer: AlertNotificationDelivering = UserNotificationDeliverer()
+    ) {
         self.defaults = defaults
         self.networkUsageStore = NetworkUsageStore(storageURL: networkUsageStorageURL)
+        self.snapshotStore = SystemSnapshotStore(storageURL: snapshotStorageURL)
         self.launchAtLogin = LaunchAtLoginController()
         self.updater = UpdateController(defaults: defaults)
         self.tvRemote = TVRemoteController(defaults: defaults)
+        self.alerts = AlertController(defaults: defaults, deliverer: alertDeliverer)
+        let savedLanguage = defaults.string(forKey: DefaultsKey.appLanguage).flatMap(AppLanguage.init(rawValue:)) ?? .system
+        self.appLanguage = savedLanguage
+        L10n.setLanguage(savedLanguage)
+        if let hotkeyData = defaults.data(forKey: DefaultsKey.globalHotkey),
+            let decodedHotkey = try? JSONDecoder().decode(GlobalHotkeyConfig.self, from: hotkeyData)
+        {
+            self.globalHotkeyConfig = decodedHotkey
+        } else {
+            self.globalHotkeyConfig = .defaultShortcut
+        }
         self.menuBarConfig = Self.loadMenuBarConfig(from: defaults)
         self.networkSpeedUnit = Self.loadNetworkSpeedUnit(from: defaults)
         let savedDNS = defaults.string(forKey: DefaultsKey.latencyDNSTarget)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -824,6 +887,9 @@ public final class AppState {
         self.allowProcessTermination = defaults.bool(forKey: DefaultsKey.allowProcessTermination)
         self.networkUsageSummary = self.networkUsageStore.summary()
         self.cleanupPresets = StorageCleanupPresets.defaultPresets()
+        self.alerts.onConfigChanged = { [weak self] _ in
+            self?.syncSamplingPlan()
+        }
         observeWorkspaceEvents()
         syncSamplingPlan()
     }
@@ -907,15 +973,19 @@ public final class AppState {
 
             let expanded = plan.expanded
             let config = plan.config
+            let alertCfg = plan.alertConfig
+            let alertsOn = plan.alertsActive
 
             let needNetwork = expanded || config.showNetwork
-            let needCPU = expanded || config.showCPU
+            let needCPU = expanded || config.showCPU || (alertsOn && alertCfg.cpuEnabled)
             let needGPU = expanded || config.showGPU
-            let needMemory = expanded || config.showMemory
+            let needMemory = expanded || config.showMemory || (alertsOn && alertCfg.memoryEnabled)
             // Con UI cerrado, actualizar disco solo cada 30 s (statfs) en vez de cada 1 s
-            let needStorage = expanded || (config.showDisk && (info.tick % 30 == 0))
+            let needStorage = expanded || ((config.showDisk || (alertsOn && alertCfg.diskEnabled)) && (info.tick % 30 == 0))
             let needProcesses = expanded && plan.needsProcesses && (info.tick % 2 == 0 || info.needsProcessBootstrap)
-            let needPowerThermal = expanded || config.showPower || config.showBattery
+            let needPowerThermal =
+                expanded || config.showPower || config.showBattery
+                || (alertsOn && (alertCfg.thermalEnabled || alertCfg.batteryEnabled))
             let needSiliconEnergy = expanded || config.showPower
 
             if needNetwork || needCPU || needGPU || needMemory || needStorage || needProcesses || needPowerThermal || needSiliconEnergy {
@@ -1414,7 +1484,8 @@ public final class AppState {
                 expanded: isExpandedUIActive,
                 needsProcesses: needsProcessSampling,
                 config: menuBarConfig,
-                suspended: isSamplingSuspended
+                suspended: isSamplingSuspended,
+                alertConfig: alerts.config
             ))
     }
 
@@ -1927,7 +1998,40 @@ public final class AppState {
                 }
             }
         }
+        if alerts.config.isEnabled {
+            alerts.evaluate(
+                snapshot: AlertMetricsSnapshot(
+                    cpuUsage: payload.cpu?.totalUsage,
+                    memory: payload.memory,
+                    rootVolume: payload.storage?.rootVolume,
+                    powerThermal: payload.powerThermal
+                )
+            )
+        }
+        persistWidgetSnapshotIfNeeded()
         notifyMenuBarIfNeeded()
+    }
+
+    private func persistWidgetSnapshotIfNeeded(force: Bool = false) {
+        let now = Date()
+        if !force, let last = lastWidgetSnapshotWrite, now.timeIntervalSince(last) < 30 {
+            return
+        }
+        lastWidgetSnapshotWrite = now
+        let snapshot = SystemWidgetSnapshot.from(
+            cpu: _cpu,
+            gpu: _gpu,
+            memory: _memory,
+            storage: _storage,
+            powerThermal: _powerThermal,
+            siliconEnergy: _siliconEnergy,
+            network: _network,
+            now: now
+        )
+        let store = snapshotStore
+        samplingQueue.async {
+            store.save(snapshot)
+        }
     }
 
     // MARK: - Observadores de workspace (volúmenes, energía y sesión) y persistencia
