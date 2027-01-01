@@ -6,6 +6,7 @@ import MacPulseCore
 @Observable
 final class DetailWindowState {
     var selectedTab: DetailTab = .overview
+    var selectedHistoryWindow: HistoryWindow = .oneMinute
     let storageUIState = StorageTabUIState()
     let scannerUIState = DiskScannerUIState()
 }
@@ -76,8 +77,9 @@ final class MacPulseAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         button.setAccessibilityLabel("MacPulse")
         button.setAccessibilityValue(appState.menuBarTitle ?? "Inactivo")
         let scale = button.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let isDark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
 
-        switch StatusBarRenderer.renderIfNeeded(appState: appState, backingScale: scale) {
+        switch StatusBarRenderer.renderIfNeeded(appState: appState, backingScale: scale, isDarkAppearance: isDark) {
         case .unchanged:
             return
         case let .rendered(image, width):

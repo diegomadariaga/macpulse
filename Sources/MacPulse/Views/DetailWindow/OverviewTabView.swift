@@ -3,6 +3,7 @@ import MacPulseCore
 
 struct OverviewTabView: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
     let onSelectTab: (DetailTab) -> Void
 
     private let columns = [
@@ -16,11 +17,11 @@ struct OverviewTabView: View {
                 .font(.title2.weight(.semibold))
 
             LazyVGrid(columns: columns, spacing: 14) {
-                OverviewNetworkCard(appState: appState, onTap: { onSelectTab(.network) })
-                OverviewComputeCard(appState: appState, onTap: { onSelectTab(.compute) })
-                OverviewMemoryCard(appState: appState, onTap: { onSelectTab(.memory) })
-                OverviewStorageCard(appState: appState, onTap: { onSelectTab(.storage) })
-                OverviewPowerCard(appState: appState, onTap: { onSelectTab(.power) })
+                OverviewNetworkCard(appState: appState, historyWindow: historyWindow, onTap: { onSelectTab(.network) })
+                OverviewComputeCard(appState: appState, historyWindow: historyWindow, onTap: { onSelectTab(.compute) })
+                OverviewMemoryCard(appState: appState, historyWindow: historyWindow, onTap: { onSelectTab(.memory) })
+                OverviewStorageCard(appState: appState, historyWindow: historyWindow, onTap: { onSelectTab(.storage) })
+                OverviewPowerCard(appState: appState, historyWindow: historyWindow, onTap: { onSelectTab(.power) })
                 if appState.tvRemote.isEnabled {
                     OverviewTVCard(tvRemote: appState.tvRemote, onTap: { onSelectTab(.tv) })
                 }
@@ -31,6 +32,7 @@ struct OverviewTabView: View {
 
 private struct OverviewNetworkCard: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
     let onTap: () -> Void
 
     var body: some View {
@@ -70,11 +72,20 @@ private struct OverviewNetworkCard: View {
 
             SparklineView(
                 series: [
-                    SparklineSeries(values: appState.networkDownloadHistory, color: .blue),
-                    SparklineSeries(values: appState.networkUploadHistory, color: .green, fillOpacity: 0.12)
+                    SparklineSeries(values: appState.networkDownloadValues(for: historyWindow), color: .blue, label: "Bajada"),
+                    SparklineSeries(
+                        values: appState.networkUploadValues(for: historyWindow),
+                        color: .green,
+                        fillOpacity: 0.12,
+                        label: "Subida"
+                    )
                 ],
                 minCeiling: 64 * 1024,
-                showGrid: true
+                showGrid: true,
+                interactive: true,
+                sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                valueFormatter: { Formatting.speed($0, unit: appState.networkSpeedUnit) },
+                showPeakLabel: true
             )
             .frame(height: 82)
 
@@ -100,6 +111,7 @@ private struct OverviewNetworkCard: View {
 
 private struct OverviewComputeCard: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
     let onTap: () -> Void
 
     var body: some View {
@@ -134,11 +146,15 @@ private struct OverviewComputeCard: View {
 
             SparklineView(
                 series: [
-                    SparklineSeries(values: appState.cpuHistory, color: .indigo),
-                    SparklineSeries(values: appState.gpuHistory, color: .purple, fillOpacity: 0.12)
+                    SparklineSeries(values: appState.cpuValues(for: historyWindow), color: .indigo, label: "CPU"),
+                    SparklineSeries(values: appState.gpuValues(for: historyWindow), color: .purple, fillOpacity: 0.12, label: "GPU")
                 ],
                 maxValue: 100,
-                showGrid: true
+                showGrid: true,
+                interactive: true,
+                sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                valueFormatter: { Formatting.percent($0, decimals: 1) },
+                showPeakLabel: true
             )
             .frame(height: 82)
 
@@ -166,6 +182,7 @@ private struct OverviewComputeCard: View {
 
 private struct OverviewMemoryCard: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
     let onTap: () -> Void
 
     var body: some View {
@@ -190,9 +207,13 @@ private struct OverviewMemoryCard: View {
                 .frame(height: 10)
 
             SparklineView(
-                series: [SparklineSeries(values: appState.memoryHistory, color: .teal)],
+                series: [SparklineSeries(values: appState.memoryValues(for: historyWindow), color: .teal, label: "RAM")],
                 maxValue: 100,
-                showGrid: true
+                showGrid: true,
+                interactive: true,
+                sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                valueFormatter: { Formatting.percent($0, decimals: 1) },
+                showPeakLabel: true
             )
             .frame(height: 64)
 
@@ -218,6 +239,7 @@ private struct OverviewMemoryCard: View {
 
 private struct OverviewStorageCard: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
     let onTap: () -> Void
 
     var body: some View {
@@ -248,11 +270,20 @@ private struct OverviewStorageCard: View {
 
             SparklineView(
                 series: [
-                    SparklineSeries(values: appState.diskReadHistory, color: .blue),
-                    SparklineSeries(values: appState.diskWriteHistory, color: .orange, fillOpacity: 0.14)
+                    SparklineSeries(values: appState.diskReadValues(for: historyWindow), color: .blue, label: "Lectura"),
+                    SparklineSeries(
+                        values: appState.diskWriteValues(for: historyWindow),
+                        color: .orange,
+                        fillOpacity: 0.14,
+                        label: "Escritura"
+                    )
                 ],
                 minCeiling: 1024 * 1024,
-                showGrid: true
+                showGrid: true,
+                interactive: true,
+                sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                valueFormatter: { Formatting.speed($0) },
+                showPeakLabel: true
             )
             .frame(height: 64)
 
@@ -275,6 +306,7 @@ private struct OverviewStorageCard: View {
 
 private struct OverviewPowerCard: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
     let onTap: () -> Void
 
     var body: some View {
@@ -315,9 +347,13 @@ private struct OverviewPowerCard: View {
             }
 
             SparklineView(
-                series: [SparklineSeries(values: appState.powerWattsHistory, color: .orange)],
+                series: [SparklineSeries(values: appState.powerWattsValues(for: historyWindow), color: .orange, label: "Consumo")],
                 minCeiling: 15,
-                showGrid: true
+                showGrid: true,
+                interactive: true,
+                sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                valueFormatter: { Formatting.watts($0) },
+                showPeakLabel: true
             )
             .frame(height: 64)
 

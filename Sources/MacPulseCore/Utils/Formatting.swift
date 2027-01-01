@@ -13,8 +13,18 @@ public enum NetworkSpeedUnit: String, CaseIterable, Sendable, Equatable {
 }
 
 public enum Formatting {
-    public static func speed(_ bytesPerSec: Double, unit: NetworkSpeedUnit = .bytes) -> String {
-        let clamped = max(0, bytesPerSec)
+    public static func speed(_ bytesPerSec: Double, unit: NetworkSpeedUnit = .bytes, fixedUnit: Bool = false) -> String {
+        let clamped = bytesPerSec.isFinite ? max(0, bytesPerSec) : 0
+        if fixedUnit {
+            switch unit {
+            case .bytes:
+                let mb = clamped / (1024.0 * 1024.0)
+                return mb >= 100 ? String(format: "%.0f MB/s", mb) : String(format: "%.2f MB/s", mb)
+            case .bits:
+                let mb = (clamped * 8.0) / 1_000_000.0
+                return mb >= 100 ? String(format: "%.0f Mbps", mb) : String(format: "%.2f Mbps", mb)
+            }
+        }
         switch unit {
         case .bytes:
             if clamped < 1024 {
@@ -46,8 +56,24 @@ public enum Formatting {
         }
     }
 
-    public static func compactSpeed(_ bytesPerSec: Double, unit: NetworkSpeedUnit = .bytes) -> String {
-        let clamped = max(0, bytesPerSec)
+    public static func compactSpeed(_ bytesPerSec: Double, unit: NetworkSpeedUnit = .bytes, fixedUnit: Bool = false) -> String {
+        let clamped = bytesPerSec.isFinite ? max(0, bytesPerSec) : 0
+        if fixedUnit {
+            switch unit {
+            case .bytes:
+                let mb = clamped / (1024.0 * 1024.0)
+                if mb >= 100 {
+                    return String(format: "%.0f MB/s", mb)
+                }
+                return mb >= 10 ? String(format: "%.1f MB/s", mb) : String(format: "%.2f MB/s", mb)
+            case .bits:
+                let mb = (clamped * 8.0) / 1_000_000.0
+                if mb >= 100 {
+                    return String(format: "%.0f Mbps", mb)
+                }
+                return mb >= 10 ? String(format: "%.1f Mbps", mb) : String(format: "%.2f Mbps", mb)
+            }
+        }
         switch unit {
         case .bytes:
             if clamped < 1024 {
@@ -83,6 +109,22 @@ public enum Formatting {
                 return String(format: "%.2f Gbps", gb)
             }
         }
+    }
+
+    public static func relativeTimeAgo(seconds: Double) -> String {
+        let rounded = Int(max(0, seconds).rounded())
+        if rounded == 0 {
+            return "Ahora"
+        }
+        if rounded < 60 {
+            return "Hace \(rounded) s"
+        }
+        let mins = rounded / 60
+        let secs = rounded % 60
+        if secs == 0 {
+            return "Hace \(mins) min"
+        }
+        return "Hace \(mins)m \(secs)s"
     }
 
     public static func bytes(_ count: UInt64, decimal: Bool = false) -> String {

@@ -3,6 +3,7 @@ import MacPulseCore
 
 struct ComputeTabView: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -14,11 +15,12 @@ struct ComputeTabView: View {
                     .foregroundStyle(.secondary)
             }
 
-            CPUCoreGridCard(appState: appState)
-            GPUCard(appState: appState)
+            CPUCoreGridCard(appState: appState, historyWindow: historyWindow)
+            GPUCard(appState: appState, historyWindow: historyWindow)
             SiliconEnginesCard(
                 siliconEnergy: appState.siliconEnergy,
-                aneHistory: appState.anePowerHistory
+                aneValues: appState.anePowerValues(for: historyWindow),
+                historyWindow: historyWindow
             )
             TopProcessesCard(appState: appState)
         }
@@ -27,6 +29,7 @@ struct ComputeTabView: View {
 
 private struct CPUCoreGridCard: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
 
     private let coreColumns = [
         GridItem(.adaptive(minimum: 95, maximum: 140), spacing: 8)
@@ -52,9 +55,13 @@ private struct CPUCoreGridCard: View {
             }
 
             SparklineView(
-                series: [SparklineSeries(values: appState.cpuHistory, color: .indigo)],
+                series: [SparklineSeries(values: appState.cpuValues(for: historyWindow), color: .indigo, label: "CPU")],
                 maxValue: 100,
-                showGrid: true
+                showGrid: true,
+                interactive: true,
+                sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                valueFormatter: { Formatting.percent($0, decimals: 1) },
+                showPeakLabel: true
             )
             .frame(height: 105)
 
@@ -106,6 +113,7 @@ private struct CPUCoreGridCard: View {
 
 private struct GPUCard: View {
     let appState: AppState
+    let historyWindow: HistoryWindow
 
     var body: some View {
         MetricCard(
@@ -140,9 +148,13 @@ private struct GPUCard: View {
             }
 
             SparklineView(
-                series: [SparklineSeries(values: appState.gpuHistory, color: .purple)],
+                series: [SparklineSeries(values: appState.gpuValues(for: historyWindow), color: .purple, label: "GPU")],
                 maxValue: 100,
-                showGrid: true
+                showGrid: true,
+                interactive: true,
+                sampleIntervalSeconds: historyWindow.sampleIntervalSeconds,
+                valueFormatter: { Formatting.percent($0, decimals: 1) },
+                showPeakLabel: true
             )
             .frame(height: 95)
         }
